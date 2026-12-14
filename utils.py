@@ -16,6 +16,9 @@ ADMINS = []
 PAYLOAD_USER = {
     'lang': '',
     'sex': '',
+    'age': '',
+    'country': '',
+    'collection_phase': '',
     'adult': 0,
     'allowforward': 0,
     'hidecontent': 0,
@@ -159,6 +162,8 @@ def convert_types(data: dict):
     for k, v in data.items():
         if v in ['0', '1']:
             data[k] = int(v)
+        elif k == 'age' and isinstance(v, str) and v.isdigit():
+            data[k] = int(v)
         if isinstance(v, str) and len(v) > 10:
             try:
                 data[k] = json.loads(v)
@@ -270,7 +275,7 @@ class Database:
 
     async def get_all_users(self):
         if self.db is not None:
-            cursor = self.db.users.find({"active": {"$ne": False}}, {"user_id": 1})
+            cursor = self.db.users.find({"active": {"$ne": False}}, {"user_id": 1, "age": 1, "country": 1})
             return await cursor.to_list(length=None)
         return []
 
@@ -378,7 +383,7 @@ class Storage:
         
         if userdata:
             # Verifica che tutte le chiavi essenziali siano presenti
-            required_keys = {'lang', 'sex', 'subscription', 'adult', 'allowforward', 'hidecontent', 'ban', 'refId', 'active'}
+            required_keys = {'lang', 'sex', 'age', 'country', 'collection_phase', 'subscription', 'adult', 'allowforward', 'hidecontent', 'ban', 'refId', 'active'}
             existing_keys = set(userdata.keys())
             missing_keys = required_keys - existing_keys
             
@@ -793,6 +798,13 @@ class BroadcastManager:
         try:
             if mode == "copy":
                 await message.copy(user_id)
+            elif mode == "personalized":
+                payload = message[user_id]
+                await self.client.send_message(
+                    user_id,
+                    payload["text"],
+                    reply_markup=payload.get("reply_markup")
+                )
             else:
                 await self.client.send_message(user_id, message)
             self.stats["sent"] += 1
@@ -801,6 +813,13 @@ class BroadcastManager:
             try:
                 if mode == "copy":
                     await message.copy(user_id)
+                elif mode == "personalized":
+                    payload = message[user_id]
+                    await self.client.send_message(
+                        user_id,
+                        payload["text"],
+                        reply_markup=payload.get("reply_markup")
+                    )
                 else:
                     await self.client.send_message(user_id, message)
                 self.stats["sent"] += 1

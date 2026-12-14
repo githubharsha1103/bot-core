@@ -31,79 +31,107 @@ async def pre_checkout_query(client: Client, query: PreCheckoutQuery):
 
 @Client.on_message(filters.successful_payment, group=-9)
 async def successful_payment(client: Client, message: Message):
-    # Get payment info
     payment_info = message.successful_payment
-    payload = payment_info.invoice_payload # "premium-{package_id}" or "vip-{package_id}"
-
+    payload = payment_info.invoice_payload
     user_id = message.from_user.id
     user = await storage.get_user(user_id)
+    if not user:
+        user = await database.get_user(user_id)
+    if not user:
+        logging.error("Payment received for user %s without a registered user record", user_id)
+        await message.reply("Your payment was received, but we could not find your profile. Please contact support with your Telegram ID.")
+        message.stop_propagation()
+        return
 
-    plan_type = payload.split('-')[0]
+    payload_parts = payload.split("-", 1)
+    if len(payload_parts) != 2:
+        logging.error("Invalid successful payment payload for user %s: %r", user_id, payload)
+        message.stop_propagation()
+        return
+
+    plan_type = payload_parts[0]
     match plan_type:
         case 'premium' | 'vip':
-            # Parse payload
             try:
-                package_id = int(payload.split("-")[1])
-            except:
-                return # invalid payload
-                
-            # Get user
+                package_id = int(payload_parts[1])
+            except ValueError:
+                logging.error("Invalid subscription package in payment payload for user %s: %r", user_id, payload)
+                message.stop_propagation()
+                return
+
             lang = user.get("lang", "en")
-            
-            # Find package
-            package = next((p for p in SUBSCRIPTIONS[plan_type]["packages"] if p["id"] == package_id), None)
+            package = next((p for p in SUBSCRIPTIONS.get(plan_type, {}).get("packages", []) if p["id"] == package_id), None)
             if not package:
-                return await message.reply("Package not found")
-            
-            if plan_type == "vip":
-                await client.unban_chat_member(GROUP_ID, user_id)
-            
-            # Calculate expiry
+                logging.error("Unknown %s package %s in successful payment for user %s", plan_type, package_id, user_id)
+                await message.reply("Your payment was received, but we could not identify the subscription package. Please contact support.")
+                message.stop_propagation()
+                return
+
             duration = package["duration"]
             expires_at = datetime.now(UTC) + timedelta(days=duration)
-            
-            # Subscription data
             subscription_data = {
                 "active": True,
                 "expires_at": expires_at.isoformat(),
                 "plan": plan_type
             }
-            if user.get('refId', 'tg') not in ['tg', 'fb'] and not user.get('refId', 'tg').startswith('_tgr'):
-                get_data_info = await database.get_ads_info(user['refId'])
-                if get_data_info:
-                    async with aiohttp.ClientSession() as session:
-                        async with session.post(f"https://graph.facebook.com/v24.0/{PIXEL_ID}/events", params={"access_token": FB_ACCESS}, json={
-                            "data": [
-                                {
+
+            # Persist the entitlement before optional Telegram or analytics operations.
+            update_result = await database.update_user(user_id, {"subscription": subscription_data})
+            if update_result is None or update_result.matched_count == 0:
+                logging.error("Could not persist %s subscription for paid user %s", plan_type, user_id)
+                await message.reply("Your payment was received, but your subscription could not be activated automatically. Please contact support.")
+                message.stop_propagation()
+                return
+
+            user["subscription"] = subscription_data
+            try:
+                await storage.set_user(user_id, user)
+            except Exception:
+                logging.exception("Failed to update subscription cache for user %s", user_id)
+                try:
+                    await storage.client.delete(f"userdata:{user_id}")
+                except Exception:
+                    logging.exception("Failed to invalidate stale subscription cache for user %s", user_id)
+
+            try:
+                await storage.add_subscription(user_id, expires_at.timestamp())
+            except Exception:
+                logging.exception("Failed to schedule subscription expiry for user %s", user_id)
+
+            if plan_type == "vip":
+                try:
+                    await client.unban_chat_member(GROUP_ID, user_id)
+                except Exception:
+                    logging.exception("VIP subscription activated but group unban failed for user %s", user_id)
+
+            ref_id = user.get("refId", "tg") or "tg"
+            if ref_id not in ("tg", "fb") and not str(ref_id).startswith("_tgr"):
+                try:
+                    get_data_info = await database.get_ads_info(ref_id)
+                    if get_data_info:
+                        async with aiohttp.ClientSession() as session:
+                            async with session.post(
+                                f"https://graph.facebook.com/v24.0/{PIXEL_ID}/events",
+                                params={"access_token": FB_ACCESS},
+                                json={"data": [{
                                     "event_name": "Purchase",
                                     "event_time": int(time.time()),
                                     "action_source": "website",
                                     "user_data": {
-                                        'client_user_agent': get_data_info.get('user_agent'),
-                                        'fbc': get_data_info.get('user')
+                                        "client_user_agent": get_data_info.get("user_agent"),
+                                        "fbc": get_data_info.get("user")
                                     },
                                     "custom_data": {
                                         "currency": "USD",
-                                        "value": str(payment_info.amount*0.013)
+                                        "value": str(payment_info.amount * 0.013)
                                     }
-                                }
-                            ]
-                        }) as resp:
-                            if resp.status != 200:
-                                resp_text = await resp.text()
-                                logging.error(f"Error sending event to Facebook: {resp_text}")
+                                }]}
+                            ) as resp:
+                                if resp.status != 200:
+                                    logging.error("Facebook purchase event failed for user %s: %s", user_id, await resp.text())
+                except Exception:
+                    logging.exception("Purchase analytics failed for user %s", user_id)
 
-            # Update DB
-            await database.update_user(message.from_user.id, {"subscription": subscription_data})
-            
-            # Update Cache
-            user["subscription"] = subscription_data
-            await storage.set_user(message.from_user.id, user)
-            
-            # Add to expiration queue
-            await storage.add_subscription(message.from_user.id, expires_at.timestamp())
-            
-            # Reply to user
             await message.reply(get_message(lang, "subscription.success").format(expiry=expires_at.strftime("%Y-%m-%d")))
         
         case 'unban':

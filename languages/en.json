@@ -67,11 +67,22 @@
                 "0": "👁️ Show Content",
                 "1": "👁️‍🗨️ Hide Content"
             },
+            "gender": {
+                "labelbtn": "🚻 Change Gender",
+                "back": "⬅️ Back to Settings"
+            },
             "lang": {
                 "labelbtn": "🌐 Change Language",
                 "labeltext": "🌐 **Select Language / Choose Language**",
                 "done": "✅ **Language changed!**"
             }
+        },
+        "gender": {
+            "current": "**Gender:** {}",
+            "choose": "Select your gender:",
+            "updated": "Gender updated.",
+            "busy": "Stop your current search or chat before changing gender.",
+            "invalid": "Could not update gender. Please reopen settings and try again."
         }
     },
     "chat": {

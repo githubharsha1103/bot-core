@@ -4,8 +4,10 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from pyrogram.enums import ChatMemberStatus
 from pyrogram.errors import MessageNotModified
 import aiohttp
+import logging
 
 from utils import storage, ADMINS, get_available_languages, get_message, database, custom_filters, CHANNEL_ID, CREATORS, broadcast_manager, GROUP_ID, update_subscription_price
+from plugins.middleware import country_keyboard
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
@@ -126,41 +128,101 @@ async def check_reports(client: Client, message: Message):
 @Client.on_message(filters.command("ban") & filters.user(ADMINS), group=-10)
 async def ban(client: Client, message: Message):
     args = message.text.split()
-    if len(args) > 1:
-        user = int(args[1])
-        userdata = await storage.get_user(user)
-        user_chat = int(userdata.get('in_chat'))
+    if len(args) != 2:
+        await message.reply("Usage: /ban <user_id>")
+        message.stop_propagation()
+        return
 
-        if user_chat != 0:
-            user_data_in_chat = await storage.get_user(user_chat)
-            await asyncio.gather(
-                storage.set_user(user_chat, {"status": "standby", "in_chat": 0}),
-                storage.set_user(user, {"status": "standby", "in_chat": 0}),
-                client.send_message(user_chat, get_message(user_data_in_chat['lang'], "chat.stopped.partner"))
-            )
-        
-        userdata['ban']['totals'] += 1
-        unbanbtn = None
-        if userdata['ban']['totals'] < 5:
-            unbanbtn = InlineKeyboardMarkup([[InlineKeyboardButton(get_message(userdata['lang'], 'unban_btn'), callback_data="buy_unban")]])
-        await storage.ban_user(user, userdata)
+    try:
+        user = int(args[1])
+    except ValueError:
+        await message.reply("User ID must be a number.")
+        message.stop_propagation()
+        return
+
+    if user <= 0 or not await database.get_user(user):
+        await message.reply("User not found in the database.")
+        message.stop_propagation()
+        return
+
+    userdata = await storage.get_user(user)
+    if not userdata:
+        await message.reply("Could not load that user's profile.")
+        message.stop_propagation()
+        return
+
+    ban_data = userdata.get("ban", {})
+    if isinstance(ban_data, str):
+        try:
+            ban_data = json.loads(ban_data)
+        except (TypeError, ValueError):
+            ban_data = {}
+    if not isinstance(ban_data, dict):
+        ban_data = {}
+    try:
+        ban_data["totals"] = int(ban_data.get("totals", 0)) + 1
+    except (TypeError, ValueError):
+        ban_data["totals"] = 1
+    userdata["ban"] = ban_data
+
+    try:
+        user_chat = int(userdata.get("in_chat") or 0)
+    except (TypeError, ValueError):
+        user_chat = 0
+    if user_chat:
+        user_data_in_chat = await storage.get_user(user_chat)
         await asyncio.gather(
-            client.send_message(user, get_message(userdata['lang'], "ban_alert"), reply_markup=unbanbtn),
-            message.reply(f"User {user} banned!")
+            storage.set_user(user_chat, {"status": "standby", "in_chat": 0}),
+            storage.set_user(user, {"status": "standby", "in_chat": 0})
         )
+        if user_data_in_chat:
+            try:
+                await client.send_message(user_chat, get_message(user_data_in_chat.get("lang"), "chat.stopped.partner"))
+            except Exception:
+                logging.exception("Could not notify chat partner %s after banning %s", user_chat, user)
+
+    unbanbtn = None
+    if ban_data["totals"] < 5:
+        unbanbtn = InlineKeyboardMarkup([[InlineKeyboardButton(get_message(userdata.get("lang"), "unban_btn"), callback_data="buy_unban")]])
+    await storage.ban_user(user, userdata)
+    try:
+        await client.send_message(user, get_message(userdata.get("lang"), "ban_alert"), reply_markup=unbanbtn)
+    except Exception:
+        logging.exception("Could not notify banned user %s", user)
+    await message.reply(f"User {user} banned!")
     message.stop_propagation()
 
 @Client.on_message(filters.command("unban") & filters.user(ADMINS), group=-10)
 async def unban(client: Client, message: Message):
     args = message.text.split()
-    if len(args) > 1:
+    if len(args) != 2:
+        await message.reply("Usage: /unban <user_id>")
+        message.stop_propagation()
+        return
+
+    try:
         user = int(args[1])
-        await storage.unban_user(user, True)
-        userdata = await storage.get_user(user)
-        await asyncio.gather(
-            client.send_message(user, get_message(userdata['lang'], "unban_alert")),
-            message.reply(f"User {user} unbanned!")
-        )
+    except ValueError:
+        await message.reply("User ID must be a number.")
+        message.stop_propagation()
+        return
+
+    if user <= 0 or not await database.get_user(user):
+        await message.reply("User not found in the database.")
+        message.stop_propagation()
+        return
+
+    userdata = await storage.get_user(user)
+    if not userdata:
+        await message.reply("Could not load that user's profile.")
+        message.stop_propagation()
+        return
+    await storage.unban_user(user, True)
+    try:
+        await client.send_message(user, get_message(userdata.get("lang"), "unban_alert"))
+    except Exception:
+        logging.exception("Could not notify unbanned user %s", user)
+    await message.reply(f"User {user} unbanned!")
     message.stop_propagation()
 
 @Client.on_message(filters.command("refund") & filters.user(ADMINS), group=-10)
@@ -189,6 +251,16 @@ async def subadd(client: Client, message: Message):
         message.stop_propagation()
         return
 
+    if user <= 0 or days <= 0:
+        await message.reply("User ID and subscription days must both be positive numbers.")
+        message.stop_propagation()
+        return
+
+    if not await database.get_user(user):
+        await message.reply("User not found in the database.")
+        message.stop_propagation()
+        return
+
     expires_at = datetime.now(timezone.utc) + timedelta(days=days)
     expires_at_str = expires_at.isoformat()
     subscription_data = {
@@ -197,21 +269,34 @@ async def subadd(client: Client, message: Message):
         "plan": "premium" if args[0].lower() == "/subp" else "vip"
     }
 
-    if args[0].lower() == "/subv":
+    update_result = await database.update_user(user, {"subscription": subscription_data})
+    if update_result is None or update_result.matched_count == 0:
+        await message.reply("The user was not found; no subscription was added.")
+        message.stop_propagation()
+        return
+
+    warnings = []
+    try:
+        await storage.set_user(user, {"subscription": subscription_data})
+    except Exception:
+        logging.exception("Could not update subscription cache for user %s", user)
+        warnings.append("cache update failed")
+    try:
+        await storage.add_subscription(user, expires_at.timestamp())
+    except Exception:
+        logging.exception("Could not schedule subscription expiry for user %s", user)
+        warnings.append("expiry scheduling failed")
+
+    if subscription_data["plan"] == "vip":
         try:
             await client.unban_chat_member(GROUP_ID, user)
         except Exception:
-            pass
+            logging.exception("VIP subscription saved but group unban failed for user %s", user)
+            warnings.append("group unban failed")
 
-    await database.update_user(user, {"subscription": subscription_data})
-    verify_user = await storage.get_user(user)
-    if verify_user:
-        verify_user["subscription"] = subscription_data
-        await storage.set_user(user, verify_user)
-        
-        # Add to expiration queue
-        await storage.add_subscription(user, expires_at.timestamp())
-    await message.reply(f"User {user} added to premium users!")
+    plan_name = subscription_data["plan"].capitalize()
+    warning_text = f"\nWarning: {', '.join(warnings)}. Please check bot logs." if warnings else ""
+    await message.reply(f"User {user} added to {plan_name} for {days} days.{warning_text}")
     message.stop_propagation()
 
 @Client.on_message(filters.command("subr") & filters.user(ADMINS), group=-10)
@@ -229,8 +314,18 @@ async def subremove(client: Client, message: Message):
         message.stop_propagation()
         return
 
-    await database.update_user(user, {"subscription.active": False})
+    if user <= 0 or not await database.get_user(user):
+        await message.reply("User not found in the database.")
+        message.stop_propagation()
+        return
+
+    update_result = await database.update_user(user, {"subscription.active": False})
+    if update_result is None or update_result.matched_count == 0:
+        await message.reply("User not found in the database.")
+        message.stop_propagation()
+        return
     verify_user = await storage.get_user(user)
+    subscription_data = {}
     if verify_user:
         subscription_data = verify_user.get("subscription")
         if isinstance(subscription_data, str):
@@ -242,19 +337,23 @@ async def subremove(client: Client, message: Message):
             subscription_data = {}
 
         subscription_data["active"] = False
-        verify_user["subscription"] = subscription_data
-        await storage.set_user(user, verify_user)
+    try:
+        await storage.set_user(user, {"subscription": subscription_data or {"active": False}})
+    except Exception:
+        logging.exception("Could not update subscription cache for user %s", user)
 
-        try:
-            get_user = await client.get_chat_member(GROUP_ID, user)
-            if get_user and get_user.status == ChatMemberStatus.MEMBER:
-                await client.ban_chat_member(GROUP_ID, user)
-        except Exception:
-            pass
+    try:
+        member = await client.get_chat_member(GROUP_ID, user)
+        if member and member.status == ChatMemberStatus.MEMBER:
+            await client.ban_chat_member(GROUP_ID, user)
+    except Exception:
+        logging.exception("Could not remove user %s from VIP group after subscription removal", user)
 
-        # Remove from expiration queue
+    try:
         await storage.remove_subscription(user)
-    await message.reply(f"User {user} removed from premium users!")
+    except Exception:
+        logging.exception("Could not remove subscription expiry for user %s", user)
+    await message.reply(f"Subscription removed for user {user}.")
     message.stop_propagation()
 
 @Client.on_message(filters.command('creators') & filters.user(ADMINS), group=-10)
@@ -286,14 +385,40 @@ async def forward(client: Client, message: Message):
 @Client.on_message(filters.command('setcreatoralbum') & filters.user(ADMINS), group=-10)
 async def setcreatoralbum(client: Client, message: Message):
     args = message.text.split()
-    if len(args) > 3:
+    if len(args) != 4:
+        await message.reply("Usage: /setcreatoralbum <album_chat_id> <album_message_id> <creator_id>")
+        message.stop_propagation()
+        return
+
+    try:
         album_id = int(args[1])
         album_msg_id = int(args[2])
         creator_id = int(args[3])
-        CREATORS[creator_id]['album_data'] = [album_id, album_msg_id]
-        with open("./creators.json", "w") as f:
-            json.dump({'creators': list(CREATORS.values())}, f, indent=3)
-        await message.reply(f"Album set for creator {creator_id}!")
+    except ValueError:
+        await message.reply("Album chat ID, message ID, and creator ID must be numbers.")
+        message.stop_propagation()
+        return
+
+    if album_msg_id <= 0 or creator_id not in CREATORS:
+        await message.reply("Invalid album message ID or creator ID.")
+        message.stop_propagation()
+        return
+
+    previous_album_data = CREATORS[creator_id].get('album_data')
+    CREATORS[creator_id]['album_data'] = [album_id, album_msg_id]
+    try:
+        with open("./creators.json", "w", encoding="utf-8") as f:
+            json.dump({'creators': list(CREATORS.values())}, f, indent=3, ensure_ascii=False)
+    except OSError:
+        if previous_album_data is None:
+            CREATORS[creator_id].pop('album_data', None)
+        else:
+            CREATORS[creator_id]['album_data'] = previous_album_data
+        logging.exception("Could not save creator album configuration")
+        await message.reply("Could not save the creator album configuration.")
+        message.stop_propagation()
+        return
+    await message.reply(f"Album set for creator {creator_id}!")
     message.stop_propagation()
 
 @Client.on_message(filters.command("send") & filters.user(ADMINS), group=-10)
@@ -529,14 +654,44 @@ async def reports(client: Client, message: Message):
 @Client.on_message(filters.command("chgender") & filters.user(ADMINS), group=-10)
 async def chgender(client: Client, message: Message):
     args = message.text.split()
-    if len(args) > 1:
+    if len(args) != 2:
+        await message.reply("Usage: /chgender <user_id>")
+        message.stop_propagation()
+        return
+
+    try:
         user = int(args[1])
-        userdata = (await storage.get_user(user)).get('sex')
-        await asyncio.gather(
-            storage.set_user(user, {"sex": "M" if userdata == "F" else "F"}),
-            database.update_user(user, {"sex": "M" if userdata == "F" else "F"})
-        )
-        await message.reply(f"Gender of user {user} changed to {'M' if userdata == 'F' else 'F'}")
+    except ValueError:
+        await message.reply("User ID must be a number.")
+        message.stop_propagation()
+        return
+
+    db_user = await database.get_user(user) if user > 0 else None
+    if not db_user:
+        await message.reply("User not found in the database.")
+        message.stop_propagation()
+        return
+
+    current_gender = db_user.get("sex")
+    if current_gender not in ("M", "F"):
+        await message.reply("The user's stored gender is invalid; no change was made.")
+        message.stop_propagation()
+        return
+
+    new_gender = "F" if current_gender == "M" else "M"
+    result = await database.update_user(user, {"sex": new_gender})
+    if result is None or result.matched_count == 0:
+        await message.reply("Could not update the user's gender.")
+        message.stop_propagation()
+        return
+    try:
+        await storage.set_user(user, {"sex": new_gender})
+    except Exception:
+        logging.exception("Gender updated in database but cache update failed for user %s", user)
+        await message.reply(f"Gender changed to {new_gender}, but cache synchronization failed. Check bot logs.")
+        message.stop_propagation()
+        return
+    await message.reply(f"Gender of user {user} changed to {new_gender}.")
     message.stop_propagation()
 
 @Client.on_message(filters.command('starbal') & filters.user(ADMINS), group=-10)
@@ -587,3 +742,117 @@ async def readfeed_paginate(client: Client, callback_query):
     except MessageNotModified:
         pass
     await callback_query.answer()
+
+
+async def _monitor_collection_broadcast(status_msg, command_message, details):
+    """Use the shared broadcast manager's progress counters for /collect."""
+    max_wait_time = 2 * 60 * 60
+    elapsed_time = 0
+    last_stats = None
+    while broadcast_manager.is_running and elapsed_time < max_wait_time:
+        await asyncio.sleep(60)
+        elapsed_time += 60
+        stats = broadcast_manager.stats.copy()
+        if stats == last_stats:
+            continue
+        last_stats = stats
+        try:
+            await status_msg.edit(
+                f"🚀 **Profile collection in progress**\n\n{details}"
+                f"✅ Sent: `{stats['sent']}`\n"
+                f"🚫 Blocked/Deleted: `{stats['deleted']}`\n"
+                f"❌ Failed: `{stats['failed']}`\n"
+                f"👥 Processed: `{stats['sent'] + stats['deleted'] + stats['failed']}/{stats['total']}`\n"
+                f"⏱️ Elapsed: `{elapsed_time // 60}m`"
+            )
+        except Exception:
+            pass
+
+    timeout = "\n⚠️ Monitoring timed out; the broadcast may still be running." if broadcast_manager.is_running else ""
+    stats = broadcast_manager.stats
+    report = (
+        f"✅ **Profile collection broadcast completed!**{timeout}\n\n{details}"
+        f"✅ Sent: `{stats['sent']}`\n"
+        f"🚫 Blocked/Deleted: `{stats['deleted']}`\n"
+        f"❌ Failed: `{stats['failed']}`\n"
+        f"👥 Total processed: `{stats['sent'] + stats['deleted'] + stats['failed']}/{stats['total']}`"
+    )
+    try:
+        await status_msg.edit(report)
+    except Exception:
+        try:
+            await command_message.reply(report)
+        except Exception:
+            pass
+
+
+@Client.on_message(filters.command("collect") & filters.user(ADMINS), group=-10)
+async def collect_profiles(client: Client, message: Message):
+    broadcast_manager.set_client(client)
+    if broadcast_manager.is_running:
+        await message.reply("⚠️ A broadcast is already running. Please wait.")
+        message.stop_propagation()
+        return
+
+    users = await database.get_all_users()
+    recipients = []
+    missing_both = missing_age_only = missing_country_only = skipped = 0
+
+    for user in users:
+        raw_age = user.get("age")
+        age_missing = raw_age in (None, "")
+        country_missing = not bool(str(user.get("country") or "").strip())
+        if not age_missing and not country_missing:
+            skipped += 1
+            continue
+
+        if age_missing:
+            phase = "age"
+            text = "📅 We are updating your profile!\n\nPlease enter your age (13–80):"
+            markup = None
+            if country_missing:
+                missing_both += 1
+            else:
+                missing_age_only += 1
+        else:
+            phase = "country"
+            text = "🌍 Please select your country:"
+            markup = country_keyboard(include_back=False, callback_prefix="collect_country")
+            missing_country_only += 1
+
+        recipients.append({
+            "user_id": user["user_id"],
+            "phase": phase,
+            "payload": {"text": text, "reply_markup": markup}
+        })
+
+    if not recipients:
+        await message.reply(f"No collection needed. Complete profiles skipped: `{skipped}`.")
+        message.stop_propagation()
+        return
+
+    for recipient in recipients:
+        user_id = recipient["user_id"]
+        phase = recipient["phase"]
+        await database.update_user(user_id, {"collection_phase": phase})
+        cached_user = await storage.get_user(user_id)
+        if cached_user:
+            cached_user["collection_phase"] = phase
+            await storage.set_user(user_id, cached_user)
+
+    details = (
+        f"👥 Eligible recipients: `{len(recipients)}`\n"
+        f"📅 Missing both age and country: `{missing_both}`\n"
+        f"🎂 Missing age only: `{missing_age_only}`\n"
+        f"🌍 Missing country only: `{missing_country_only}`\n"
+        f"⏭️ Skipped (complete profiles): `{skipped}`\n\n"
+    )
+    status_msg = await message.reply(
+        f"🚀 **Starting profile collection broadcast to {len(recipients)} users...**\n\n{details}",
+        quote=True
+    )
+    broadcast_users = [{"user_id": item["user_id"]} for item in recipients]
+    payloads = {item["user_id"]: item["payload"] for item in recipients}
+    await broadcast_manager.start_broadcast(broadcast_users, payloads, "personalized")
+    await _monitor_collection_broadcast(status_msg, message, details)
+    message.stop_propagation()
