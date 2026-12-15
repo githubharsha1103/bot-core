@@ -4,7 +4,7 @@ from pymongo import AsyncMongoClient
 from bson import ObjectId
 import valkey.asyncio as valkey
 from pyrogram import filters
-from pyrogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Message, CallbackQuery
+from pyrogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Message, CallbackQuery, ReplyKeyboardMarkup
 
 import json
 import os
