@@ -5,7 +5,7 @@ import asyncio
 from pyrogram import Client, filters
 from pyrogram.types import BotCommandScopeChat, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
 
-from utils import custom_filters, get_available_languages, get_commands, get_message, storage, database, PAYLOAD_USER
+from utils import custom_filters, get_available_languages, get_commands, get_message, storage, database, PAYLOAD_USER, build_main_keyboard
 
 COUNTRIES = [
     ("🇺🇸 America", "America"), ("🇮🇳 India", "India"),
@@ -191,7 +191,7 @@ async def registration(client: Client, call: CallbackQuery):
             await storage.set_user(user_id, payload_user, with_delete=True)
 
         commands = get_commands(selected_language)
-        keyboard = ReplyKeyboardMarkup(get_message(selected_language, "startbtn"), resize_keyboard=True)
+        keyboard = await build_main_keyboard(selected_language)
         if call.message and call.message.chat:
             try:
                 await call.message.delete()

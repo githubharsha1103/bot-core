@@ -2,7 +2,7 @@ import os
 from pyrogram import Client, filters
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from pyrogram.enums import ChatMemberStatus
-from pyrogram.errors import MessageNotModified
+from pyrogram.errors import MessageNotModified, UserNotParticipant
 import aiohttp
 import logging
 
@@ -58,6 +58,13 @@ async def _build_feedback_page(page: int):
 async def update_langs(client: Client, message: Message):
     get_available_languages(reset=True)
     await message.reply("Update completed!")
+    message.stop_propagation()
+
+@Client.on_message(filters.command("togglehot") & filters.user(ADMINS), group=-10)
+async def toggle_hot_girls(client: Client, message: Message):
+    enabled = await storage.toggle_hot_girls()
+    status = "ENABLED" if enabled else "DISABLED"
+    await message.reply(f"Hot Girls (18+) is now {status}")
     message.stop_propagation()
 
 @Client.on_message(filters.command("restart") & filters.user(ADMINS), group=-10)
@@ -289,7 +296,11 @@ async def subadd(client: Client, message: Message):
 
     if subscription_data["plan"] == "vip":
         try:
-            await client.unban_chat_member(GROUP_ID, user)
+            member = await client.get_chat_member(GROUP_ID, user)
+            if member and member.status == ChatMemberStatus.BANNED:
+                await client.unban_chat_member(GROUP_ID, user)
+        except UserNotParticipant:
+            pass
         except Exception:
             logging.exception("VIP subscription saved but group unban failed for user %s", user)
             warnings.append("group unban failed")
@@ -346,6 +357,9 @@ async def subremove(client: Client, message: Message):
         member = await client.get_chat_member(GROUP_ID, user)
         if member and member.status == ChatMemberStatus.MEMBER:
             await client.ban_chat_member(GROUP_ID, user)
+            await client.unban_chat_member(GROUP_ID, user)
+    except UserNotParticipant:
+        pass
     except Exception:
         logging.exception("Could not remove user %s from VIP group after subscription removal", user)
 

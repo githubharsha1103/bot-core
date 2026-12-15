@@ -2,7 +2,7 @@ import asyncio
 from pyrogram import Client, filters
 from pyrogram.types import BotCommandScopeChat, Message, ReplyKeyboardMarkup
 
-from utils import get_message, storage, get_commands
+from utils import get_message, storage, get_commands, build_main_keyboard
 
 @Client.on_message((filters.command("start") | filters.regex(r"^🔙")) & filters.private)
 async def start(client: Client, message: Message):
@@ -11,7 +11,7 @@ async def start(client: Client, message: Message):
         if not datauser:
             return  # User not registered, let registration handler take over
         user_lang = datauser.get("lang", 'en')
-        keyboard = ReplyKeyboardMarkup(get_message(user_lang, "startbtn"), resize_keyboard=True)
+        keyboard = await build_main_keyboard(user_lang)
 
         commands = get_commands(user_lang)
         tasks = [

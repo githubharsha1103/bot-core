@@ -2,7 +2,7 @@ import asyncio
 from pyrogram import Client, filters
 from pyrogram.types import CallbackQuery, Message, InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, BotCommandScopeChat
 from pyrogram.errors import MessageDeleteForbidden, MessageNotModified
-from utils import custom_filters, get_message, storage, database, get_available_languages, get_commands
+from utils import custom_filters, get_message, storage, database, get_available_languages, get_commands, build_main_keyboard
 
 def settings_message(lang: str, key: str):
     value = get_message(lang, key)
@@ -167,7 +167,7 @@ async def select_language(client: Client, query: CallbackQuery):
             client.set_bot_commands(commands, BotCommandScopeChat(query.from_user.id))
         )
 
-        keyboard = ReplyKeyboardMarkup(get_message(newlang, "startbtn"), resize_keyboard=True)
+        keyboard = await build_main_keyboard(newlang)
         try:
             if query.message and query.message.chat:
                 await query.message.delete()

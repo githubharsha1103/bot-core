@@ -31,11 +31,12 @@ async def check_subscriptions(client: Client):
                 # Remove from ZSET
                 await storage.remove_subscription(user_id)
 
-                # Remove from group
+                # Remove from group (ban + unban to kick without permanently blacklisting)
                 try:
                     get_user = await client.get_chat_member(GROUP_ID, user_id)
                     if get_user and get_user.status == ChatMemberStatus.MEMBER:
                         await client.ban_chat_member(GROUP_ID, user_id)
+                        await client.unban_chat_member(GROUP_ID, user_id)
                 except UserNotParticipant:
                     logging.debug(f"User {user_id} already left the group")
                 except Exception as e:

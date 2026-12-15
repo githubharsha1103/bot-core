@@ -304,9 +304,10 @@ async def select_payment_method(client: Client, call: CallbackQuery):
         subscription_period = 2592000 if info_package['duration'] == 30 else None
     )
 
+    await call.answer()
     if call.message and call.message.chat:
         await call.edit_message_text(
             get_message(lang, "subscription.pay_info"),
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(get_message(lang, "subscription.pay_btn"), url=get_link, pay=True)]])
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(get_message(lang, "subscription.pay_btn"), url=get_link)]])
         )
                  

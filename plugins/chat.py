@@ -3,7 +3,7 @@ from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, 
 from pyrogram.errors import UserIsBlocked, PeerIdInvalid, InputUserDeactivated, MessageNotModified, MessageIdInvalid, QueryIdInvalid
 from PIL import Image, ImageDraw, ImageFont
 
-from utils import get_message, storage, custom_filters, database, ChatQueue
+from utils import get_message, storage, custom_filters, database, ChatQueue, build_main_keyboard
 import asyncio
 import re, random, io, time
 
@@ -255,10 +255,11 @@ async def stop_search(client: Client, message: Message):
     if not user:
         return
     
+    keyboard = await build_main_keyboard(user.get("lang"))
     await asyncio.gather(
         storage.leave_queue(user_id, user.get("sex")),
         storage.set_user(user_id, {"status": "standby"}),
-        try_send(client, user_id, get_message(user.get("lang"), "chat.stopped.search"), reply_markup=ReplyKeyboardMarkup(get_message(user.get("lang"), "startbtn"), resize_keyboard=True))
+        try_send(client, user_id, get_message(user.get("lang"), "chat.stopped.search"), reply_markup=keyboard)
     )
     message.stop_propagation()
 
@@ -287,11 +288,15 @@ async def chatmessage(client: Client, message: Message):
         match message.text.lower():
             case "/stop":
                 user_chat_lang = user_chat_data.get("lang")
+                user_keyboard, partner_keyboard = await asyncio.gather(
+                    build_main_keyboard(user.get("lang")),
+                    build_main_keyboard(user_chat_lang)
+                )
                 await asyncio.gather(
                     storage.set_user(user_id, {"status": "standby", "in_chat": 0, "last_partner": user_chat}),
                     storage.set_user(user_chat, {"status": "standby", "in_chat": 0, "last_partner": user_id}),
-                    try_send(client, user_id, get_message(user.get("lang"), "chat.stopped.you"), reply_markup=ReplyKeyboardMarkup(get_message(user.get("lang"), "startbtn"), resize_keyboard=True)),
-                    try_send(client, user_chat, get_message(user_chat_lang, "chat.stopped.partner"), reply_markup=ReplyKeyboardMarkup(get_message(user_chat_lang, "startbtn"), resize_keyboard=True))
+                    try_send(client, user_id, get_message(user.get("lang"), "chat.stopped.you"), reply_markup=user_keyboard),
+                    try_send(client, user_chat, get_message(user_chat_lang, "chat.stopped.partner"), reply_markup=partner_keyboard)
                 )
                 message.stop_propagation()
             case '/link':

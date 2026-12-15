@@ -1,7 +1,7 @@
 from pyrogram import Client, filters
 from pyrogram.types import Message, PreCheckoutQuery
-from pyrogram.enums import ChatMemberStatus
-from pyrogram.enums import MessageServiceType
+from pyrogram.enums import ChatMemberStatus, MessageServiceType
+from pyrogram.errors import UserNotParticipant
 import aiohttp
 
 from utils import storage, database, get_message, SUBSCRIPTIONS, GROUP_ID, FB_ACCESS, PIXEL_ID
@@ -33,7 +33,12 @@ async def pre_checkout_query(client: Client, query: PreCheckoutQuery):
 async def successful_payment(client: Client, message: Message):
     payment_info = message.successful_payment
     payload = payment_info.invoice_payload
-    user_id = message.from_user.id
+    user_id = message.from_user.id if message.from_user else (message.chat.id if message.chat else None)
+    if not user_id:
+        logging.error("Payment received without a user_id (payload=%r)", payload)
+        message.stop_propagation()
+        return
+
     user = await storage.get_user(user_id)
     if not user:
         user = await database.get_user(user_id)
@@ -59,7 +64,7 @@ async def successful_payment(client: Client, message: Message):
                 message.stop_propagation()
                 return
 
-            lang = user.get("lang", "en")
+            lang = user.get("lang") or "en"
             package = next((p for p in SUBSCRIPTIONS.get(plan_type, {}).get("packages", []) if p["id"] == package_id), None)
             if not package:
                 logging.error("Unknown %s package %s in successful payment for user %s", plan_type, package_id, user_id)
@@ -83,9 +88,8 @@ async def successful_payment(client: Client, message: Message):
                 message.stop_propagation()
                 return
 
-            user["subscription"] = subscription_data
             try:
-                await storage.set_user(user_id, user)
+                await storage.set_user(user_id, {"subscription": subscription_data})
             except Exception:
                 logging.exception("Failed to update subscription cache for user %s", user_id)
                 try:
@@ -100,7 +104,11 @@ async def successful_payment(client: Client, message: Message):
 
             if plan_type == "vip":
                 try:
-                    await client.unban_chat_member(GROUP_ID, user_id)
+                    member = await client.get_chat_member(GROUP_ID, user_id)
+                    if member and member.status == ChatMemberStatus.BANNED:
+                        await client.unban_chat_member(GROUP_ID, user_id)
+                except UserNotParticipant:
+                    pass
                 except Exception:
                     logging.exception("VIP subscription activated but group unban failed for user %s", user_id)
 
@@ -123,7 +131,7 @@ async def successful_payment(client: Client, message: Message):
                                     },
                                     "custom_data": {
                                         "currency": "USD",
-                                        "value": str(payment_info.amount * 0.013)
+                                        "value": str(payment_info.total_amount * 0.013)
                                     }
                                 }]}
                             ) as resp:

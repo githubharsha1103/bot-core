@@ -87,6 +87,7 @@ end
 """
 
 TTL_USERDATA = 60*60
+HOT_GIRLS_KEY = "feature:hot_girls"
 SUPPORT = os.getenv("SUPPORT")
 GROUP_ID = int(os.getenv("GROUP_ID"))
 INVITE_LINK = os.getenv("INVITE_LINK")
@@ -493,6 +494,19 @@ class Storage:
         user = await self.get_user(user_id)
         return user.get('subscription', {}).get('active', False)
 
+    async def is_hot_girls_enabled(self) -> bool:
+        val = await self.client.get(HOT_GIRLS_KEY)
+        if val is None:
+            await self.client.set(HOT_GIRLS_KEY, "0", nx=True)
+            return False
+        return val == "1"
+
+    async def toggle_hot_girls(self) -> bool:
+        current = await self.is_hot_girls_enabled()
+        new_val = "0" if current else "1"
+        await self.client.set(HOT_GIRLS_KEY, new_val)
+        return new_val == "1"
+
     async def add_subscription(self, user_id: int, expires_at: float):
         """Add user to subscription expiration queue"""
         await self.client.zadd("subscriptions:expiration", {str(user_id): expires_at})
@@ -676,6 +690,23 @@ class CustomFilters:
             return bool(user.get("phase"))
         return filters.create(func)
 
+    def hot_girls_enabled(self):
+        async def func(_, __, message):
+            if await storage.is_hot_girls_enabled():
+                return True
+            maintenance_text = "🛠️ **Hot Girls (18+) is temporarily under maintenance.**\n\nPlease check back later!"
+            if isinstance(message, CallbackQuery):
+                try:
+                    await message.answer("This feature is temporarily under maintenance.", show_alert=True)
+                except Exception:
+                    pass
+                if message.message:
+                    await message.message.reply(maintenance_text)
+            elif message:
+                await message.reply(maintenance_text)
+            return False
+        return filters.create(func)
+
     def is_adult(self):
         async def func(_, __, message: Message):
             if message.from_user is None:
@@ -834,6 +865,21 @@ class BroadcastManager:
 
 database = Database()
 storage = Storage()
+
+async def build_main_keyboard(lang: str) -> ReplyKeyboardMarkup:
+    rows = get_message(lang, "startbtn")
+    if not isinstance(rows, list):
+        rows = get_message("en", "startbtn")
+    hot_enabled = await storage.is_hot_girls_enabled()
+    filtered_rows = []
+    for row in rows:
+        if hot_enabled:
+            filtered_rows.append(list(row))
+        else:
+            new_row = [btn for btn in row if not str(btn).startswith("🔥")]
+            if new_row:
+                filtered_rows.append(new_row)
+    return ReplyKeyboardMarkup(filtered_rows, resize_keyboard=True)
 
 import sys
 if "main.py" in sys.argv[0]:
