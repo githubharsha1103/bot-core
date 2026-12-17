@@ -88,3 +88,136 @@ async def flush_feedback():
                 logging.info(f"Feedback flush: {result['inserted']}/{result['total']} entries persisted")
         except Exception as e:
             logging.error(f"Feedback flush error: {e}")
+
+
+async def _notify(client, user_id, text, reply_markup=None):
+    try:
+        await client.send_message(user_id, text, reply_markup=reply_markup)
+    except (InputUserDeactivated, UserIsBlocked, PeerIdInvalid):
+        pass
+    except Exception as e:
+        logging.debug(f"Dead-chat notify failed for {user_id}: {e}")
+
+
+async def _end_dead_chat(client, a_id, b_id, a_user, b_user, action):
+    """End one dead chat. Inactivity: both standby + menu. Requeue:
+    silent side standby + menu, active side back into search with the
+    same want/filters and paid no-timeout tier."""
+    users = {a_id: a_user, b_id: b_user}
+    requeue_id = None
+    if action == "requeue_a":
+        requeue_id = a_id
+    elif action == "requeue_b":
+        requeue_id = b_id
+
+    for uid, user in users.items():
+        await storage.set_user(uid, {
+            "status": "standby", "in_chat": 0,
+            "last_partner": b_id if uid == a_id else a_id})
+    await storage.clear_chat_activity(a_id, b_id)
+
+    for uid, user in users.items():
+        if uid == requeue_id:
+            continue
+        lang = (user or {}).get("lang")
+        await _notify(client, uid,
+                      get_message(lang, "chat.inactivity_ended"),
+                      reply_markup=await build_main_keyboard(lang))
+
+    if requeue_id is None:
+        return
+    user = users[requeue_id] or {}
+    lang = user.get("lang")
+    sex = user.get("sex")
+    want = user.get("search_want") or "A"
+    if not sex:
+        await _notify(client, requeue_id,
+                      get_message(lang, "chat.inactivity_ended"),
+                      reply_markup=await build_main_keyboard(lang))
+        return
+    is_vip = subscription_is_active(user.get("subscription"),
+                                    required_plan="vip")
+    await storage.set_user(requeue_id, {"status": "chatting"}, chat=True)
+    result = await storage.search_partner(
+        f"queue2:{sex}:{want}", requeue_id, sex, want,
+        premium=(want != "A"), vip=is_vip,
+        filters=normalize_vip_filters(user.get("vip_filters"))
+        if is_vip else None,
+        age=user.get("age"), country=user.get("country"),
+        paid=subscription_is_active(user.get("subscription")))
+    if result and result[0] == "MATCH":
+        partner_id = int(result[1])
+        partner = await storage.get_user(partner_id) or {}
+        await storage.set_user(requeue_id, {"status": "chatting",
+                                            "in_chat": partner_id},
+                               chat=True)
+        await storage.set_user(partner_id, {"status": "chatting",
+                                            "in_chat": requeue_id},
+                               chat=True)
+        await storage.start_chat_activity(requeue_id, partner_id)
+        for uid, viewer, other in ((requeue_id, user, partner),
+                                   (partner_id, partner, user)):
+            vlang = (viewer or {}).get("lang")
+            paid = subscription_is_active(viewer.get("subscription"))
+            text = get_message(vlang, "chat.match_found").format(
+                other.get("sex") if paid
+                else get_message(vlang, "chat.label_gender"))
+            if subscription_is_active(other.get("subscription"),
+                                      required_plan="vip"):
+                text = get_message(vlang, "vip_label") + text
+            if subscription_is_active(viewer.get("subscription"),
+                                      required_plan="vip"):
+                info = partner_info(other)
+                unknown = get_message(vlang, "vip.unknown")
+                text += "\n" + get_message(
+                    vlang, "vip.partner_info").format(
+                    gender=info["gender"] or unknown,
+                    age=info["age"] if info["age"] is not None else unknown,
+                    country=info["country"] or unknown)
+            await _notify(client, uid, text,
+                          reply_markup=ReplyKeyboardRemove())
+    else:
+        await _notify(client, requeue_id,
+                      get_message(lang, "chat.partner_away_requeue"))
+
+
+async def check_dead_chats(client: Client):
+    """Every minute, end chats silent for DEAD_CHAT_SECONDS (30 min)."""
+    logging.info("Starting dead-chat check task")
+    while True:
+        try:
+            now = time.time()
+            due = await storage.due_chat_activity(now - DEAD_CHAT_SECONDS)
+            for pair in due:
+                try:
+                    if not await storage.claim_chat_activity(pair):
+                        continue
+                    data = await storage.get_chat_activity(pair)
+                    a_id, b_id = (int(x) for x in pair.split(":"))
+                    action = dead_chat_action(
+                        data.get("matched_at"), data.get("last_at"),
+                        data.get("last_a"), data.get("last_b"), now)
+                    if action is None:
+                        # A message just arrived; restore with the
+                        # fresh sweepable score.
+                        last_a = float(data.get("last_a") or 0)
+                        last_b = float(data.get("last_b") or 0)
+                        score = float(data.get("last_at") or now) \
+                            if last_a > 0 and last_b > 0 \
+                            else float(data.get("matched_at") or now)
+                        await storage.restore_chat_activity(pair, score)
+                        continue
+                    a_user = await storage.get_user(a_id)
+                    b_user = await storage.get_user(b_id)
+                    if not a_user or not b_user \
+                            or int(a_user.get("in_chat") or 0) != b_id \
+                            or int(b_user.get("in_chat") or 0) != a_id:
+                        await storage.clear_chat_activity(a_id, b_id)
+                        continue
+                    await _end_dead_chat(client, a_id, b_id,
+                                         a_user, b_user, action)
+                except Exception as e:
+                    logging.error(f"Dead-chat sweep error for {pair}: {e}")
+        except Exception as e:
+            logging.error(f"Error in dead-chat check: {e}")
+        await asyncio.sleep(60)
