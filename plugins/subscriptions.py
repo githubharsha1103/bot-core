@@ -3,8 +3,15 @@ from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMa
 
 from pyrogram.errors import MessageNotModified
 from utils import get_message, storage, custom_filters, SUBSCRIPTIONS
+from logic import (
+    current_plan,
+    discounted_price as _discounted_price,
+    is_promo_cancel,
+    parse_subscription,
+    subscription_expiry,
+    subscription_is_active,
+)
 
-import json
 import logging
 from datetime import datetime
 
@@ -17,28 +24,39 @@ durations = {
 }
 
 def get_discounted_price(price, discount_percent):
-    if not discount_percent:
-        return price
-    return price * (1 - discount_percent / 100)
+    return _discounted_price(price, discount_percent)
+
+def _active_discount(user):
+    """(percent, code) for the user's promo, 0 when inactive/expired."""
+    try:
+        discount = int(user.get("promo_discount") or 0)
+    except (TypeError, ValueError):
+        discount = 0
+    if discount <= 0:
+        return 0, None
+    active, percent = is_promo_active(user.get("promo_code"))
+    if not active:
+        return 0, None
+    return int(percent), user.get("promo_code")
+
 async def process_promo_code(client, message, code, user):
     lang = user.get("lang", "en")
-    
+    code = (code or "").strip()
+
     promocodes = SUBSCRIPTIONS.get("promocodes", {})
     promo_data = promocodes.get(code)
-    
-    if promo_data:
-        if not promo_data.get("active"):
-            await message.reply(get_message(lang, "promocode.invalid"))
-            return
-        # Apply discount
+
+    if promo_data and promo_data.get("active"):
         await storage.set_user(message.chat.id, {
             "status": "standby",
             "promo_discount": promo_data['value'],
             "promo_code": code
         })
         await message.reply(get_message(lang, "promocode.valid").format(promo_data['value']))
-        # Show packages
-        await premium_command(client, message)
+        # Show packages for the plan the user is not already on top of:
+        # VIP users extend VIP, everyone else sees Premium first.
+        await premium_command(client, message,
+                              vip=current_plan(user.get("subscription")) == "vip")
     else:
         await storage.set_user(message.chat.id, {"status": "standby"})
         await message.reply(get_message(lang, "promocode.invalid"))
@@ -49,194 +67,218 @@ def is_promo_active(code):
         if promo and isinstance(promo, dict) and promo.get("active"):
             return True, promo.get("value")
         return False, 0
-    except:
+    except Exception:
         return False, 0
 
-@Client.on_message(filters.command(["premium", "vip"]))
+def _expiry_str(sub_data):
+    expires_at = subscription_expiry(sub_data)
+    return expires_at.strftime("%d/%m/%Y") if expires_at else "-"
+
+def _plan_buttons(lang, plan_now, vip):
+    """Context-aware buy/extend/upgrade buttons; never a dead end."""
+    buttons = []
+    if plan_now == "vip":
+        buttons.append([InlineKeyboardButton(
+            get_message(lang, "subscription.btn_extend_vip"), callback_data="vip_buy")])
+    elif plan_now == "premium":
+        if vip:
+            buttons.append([InlineKeyboardButton(
+                get_message(lang, "subscription.btn_buy_vip"), callback_data="vip_buy")])
+            buttons.append([InlineKeyboardButton(
+                get_message(lang, "subscription.btn_extend"), callback_data="premium_buy")])
+        else:
+            buttons.append([InlineKeyboardButton(
+                get_message(lang, "subscription.btn_extend"), callback_data="premium_buy")])
+            buttons.append([InlineKeyboardButton(
+                get_message(lang, "subscription.btn_buy_vip"), callback_data="vip_buy")])
+    else:
+        buttons.append([InlineKeyboardButton(
+            get_message(lang, "subscription.btn_buy_vip" if vip else "subscription.btn_buy"),
+            callback_data="vip_buy" if vip else "premium_buy")])
+    return buttons
+
+async def _render_plan(client, message, user, vip, edit=False):
+    lang = user.get("lang", "en") if user else "en"
+    sub_data = parse_subscription(user.get("subscription")) if user else {}
+    plan_now = current_plan(sub_data)
+
+    if plan_now:
+        status = get_message(lang, "subscription.status_active").format(
+            expiry=_expiry_str(sub_data), plan=plan_now.capitalize())
+        # A Premium user asking for VIP (or vice versa) still sees the
+        # other plan's benefits, not just their current status.
+        if vip and plan_now == "premium":
+            text = status + "\n\n" + get_message(lang, "subscription.info_vip")
+        elif not vip and plan_now == "vip":
+            text = status + "\n\n" + get_message(lang, "subscription.info_vip")
+        else:
+            text = status
+    else:
+        text = get_message(lang, "subscription.info_vip" if vip else "subscription.info")
+
+    markup = InlineKeyboardMarkup(_plan_buttons(lang, plan_now, vip))
+    try:
+        if edit:
+            await message.edit_text(text, reply_markup=markup)
+        else:
+            await message.reply(text, reply_markup=markup)
+    except MessageNotModified:
+        pass
+
+@Client.on_message(filters.command(["premium", "vip"]) & filters.private)
+@Client.on_message(filters.regex(r"^💎") & filters.private & filters.text)
+@Client.on_message(filters.regex(r"^👑 VIP$") & filters.private & filters.text)
 async def premium_command(client: Client, message: Message, back=False, vip=False):
     user = await storage.get_user(message.chat.id)
-    lang = user.get("lang", "en")
+    if not user:
+        return
 
-    if message.command:
+    if getattr(message, "command", None):
         if message.command[0] == "vip":
             vip = True
-    
-    if back:
-        try:
-            if not vip:
-                await message.edit_text(get_message(lang, "subscription.info"), reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(get_message(lang, "subscription.btn_buy"), callback_data="premium_buy")]]))
-            else:
-                await message.edit_text(get_message(lang, "subscription.info_vip"), reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(get_message(lang, "subscription.btn_buy_vip"), callback_data="vip_buy")]]))
-        except MessageNotModified:
-            pass
-    else:
-        # Check if user has active subscription
-        sub_data = user.get("subscription", {})
-        if isinstance(sub_data, str):
-            try:
-                sub_data = json.loads(sub_data)
-            except:
-                sub_data = {}
-        
-        if sub_data.get("active"):
-            expires_at = sub_data.get("expires_at")
-            # Parse expiry date
-            if isinstance(expires_at, str):
-                try:
-                    expires_dt = datetime.fromisoformat(expires_at)
-                    expiry_str = expires_dt.strftime("%d/%m/%Y")
-                except:
-                    expiry_str = str(expires_at)
-            else:
-                 # Should not happen typically if loaded from redis as str, but if direct from mongo or fresh object
-                 expiry_str = expires_at.strftime("%d/%m/%Y") if hasattr(expires_at, "strftime") else str(expires_at)
+    elif message.text and message.text.startswith("👑"):
+        vip = True
 
-            await message.reply(get_message(lang, "subscription.status_active").format(expiry=expiry_str, plan=sub_data.get("plan").capitalize()))
-        else:
-            await message.reply(
-                get_message(lang, "subscription.info" if not vip else "subscription.info_vip"),
-                reply_markup=InlineKeyboardMarkup(
-                    [
-                        [InlineKeyboardButton(get_message(lang, "subscription.btn_buy" if not vip else "subscription.btn_buy_vip"), callback_data="premium_buy" if not vip else "vip_buy")]
-                    ]
-                )
-            )
-        
-    return
+    await _render_plan(client, message, user, vip, edit=back)
+    message.stop_propagation()
 
-@Client.on_message(filters.command("promocode"))
+@Client.on_message(filters.command("promocode") & filters.private)
 async def promocode_command(client: Client, message: Message):
     user = await storage.get_user(message.chat.id)
+    if not user:
+        return
     lang = user.get("lang", "en")
 
-    # Check for arguments
     if len(message.command) > 1:
         code = message.command[1]
-        await process_promo_code(client, message, code, user)
+        if is_promo_cancel(code):
+            await storage.set_user(message.chat.id, {"status": "standby"})
+            await message.reply(get_message(lang, "promocode.cancelled"))
+        else:
+            await process_promo_code(client, message, code, user)
     else:
-        # Ask for code
         await storage.set_user(message.chat.id, {"status": "waiting_promo"})
-        await message.reply(get_message(lang, "promocode.text_input"))
+        await message.reply(
+            get_message(lang, "promocode.text_input"),
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(get_message(lang, "promocode.cancel_btn"),
+                                     callback_data="promo_cancel")
+            ]])
+        )
+    message.stop_propagation()
+
+@Client.on_callback_query(filters.regex("^promo_cancel$"))
+async def promo_cancel(client: Client, call: CallbackQuery):
+    user = await storage.get_user(call.from_user.id)
+    lang = user.get("lang", "en") if user else "en"
+    await storage.set_user(call.from_user.id, {"status": "standby"})
+    await call.answer()
+    if call.message and call.message.chat:
+        try:
+            await call.message.edit_text(get_message(lang, "promocode.cancelled"))
+        except MessageNotModified:
+            pass
 
 @Client.on_message(custom_filters.status("waiting_promo") & filters.text & ~filters.bot)
 async def promo_input_handler(client: Client, message: Message):
     user = await storage.get_user(message.chat.id)
+    if not user:
+        return
+    # Commands and typed "Cancel" leave promo entry instead of being
+    # swallowed as (invalid) promo codes.
+    if is_promo_cancel(message.text):
+        await storage.set_user(message.chat.id, {"status": "standby"})
+        if not (message.text or "").strip().startswith("/"):
+            await message.reply(get_message(user.get("lang", "en"), "promocode.cancelled"))
+            message.stop_propagation()
+        return
     await process_promo_code(client, message, message.text, user)
+    message.stop_propagation()
 
-@Client.on_callback_query(filters.regex("^premium_buy$") & ~custom_filters.is_premium())
+async def _show_packages(client, call: CallbackQuery, plan_key):
+    user = await storage.get_user(call.from_user.id)
+    if not user:
+        await call.answer()
+        return
+    lang = user.get("lang", "en")
+    plan_now = current_plan(user.get("subscription"))
+
+    # Buying Premium while VIP is active would downgrade paid time.
+    if plan_key == "premium" and plan_now == "vip":
+        await call.answer(get_message(lang, "subscription.already_vip"), show_alert=True)
+        if call.message and call.message.chat:
+            await _render_plan(client, call.message, user, vip=True, edit=True)
+        return
+
+    discount_percent, _ = _active_discount(user)
+    buttons = []
+    for package in SUBSCRIPTIONS[plan_key]["packages"]:
+        price_stars = package["price"][0]
+        if discount_percent > 0:
+            display_price = f"{int(get_discounted_price(price_stars, discount_percent))} ⭐ ({discount_percent}%)"
+        else:
+            display_price = f"{price_stars} ⭐"
+        buttons.append(
+            [InlineKeyboardButton(
+                f"{display_price} - {get_message(lang, 'subscription.days.' + str(package['duration']))}",
+                callback_data=f"pay_{'P' if plan_key == 'premium' else 'V'}{package['id']}"
+            )]
+        )
+
+    back_cb = "premium_back" if plan_key == "premium" else "vip_back"
+    buttons.append([InlineKeyboardButton(get_message(lang, "subscription.back"), callback_data=back_cb)])
+
+    await call.answer()
+    if call.message and call.message.chat:
+        try:
+            await call.message.edit(
+                get_message(lang, "subscription.packages"),
+                reply_markup=InlineKeyboardMarkup(buttons)
+            )
+        except MessageNotModified:
+            pass
+
+@Client.on_callback_query(filters.regex("^premium_buy$"))
 async def premium_buy(client: Client, call: CallbackQuery):
-    user = await storage.get_user(call.from_user.id)
-    lang = user.get("lang", "en")
-    
-    buttons = []
-    for package in SUBSCRIPTIONS["premium"]["packages"]:
-        price_stars = package["price"][0]
-        
-        # Calculate discount
-        discount_percent = int(user.get("promo_discount", 0))
-        promo_code = user.get("promo_code")
-        
-        if discount_percent > 0:
-            is_active, new_percent = is_promo_active(promo_code)
-            if not is_active:
-                discount_percent = 0
-            elif new_percent != discount_percent:
-                discount_percent = new_percent
+    await _show_packages(client, call, "premium")
 
-        if discount_percent > 0:
-            price_stars_final = int(get_discounted_price(price_stars, discount_percent))
-            display_price = f"{price_stars_final} ⭐ ({discount_percent}%)"
-        else:
-            display_price = f"{price_stars} ⭐"
-
-        duration = str(package['duration'])
-
-        buttons.append(
-            [InlineKeyboardButton(
-                f"{display_price} - {get_message(lang, 'subscription.days.' + duration)}",
-                callback_data=f"pay_P{package['id']}"
-            )]
-        )
-        
-    buttons.append([InlineKeyboardButton(get_message(lang, "subscription.back"), callback_data="premium_back")])
-    
-    if call.message and call.message.chat:
-        try:
-            await call.message.edit(
-                get_message(lang, "subscription.packages"),
-                reply_markup=InlineKeyboardMarkup(buttons)
-            )
-        except MessageNotModified:
-            await call.answer()
-
-@Client.on_callback_query(filters.regex("^vip_buy$") & ~custom_filters.is_premium(is_vip=True))
+@Client.on_callback_query(filters.regex("^vip_buy$"))
 async def vip_buy(client: Client, call: CallbackQuery):
-    user = await storage.get_user(call.from_user.id)
-    lang = user.get("lang", "en")
-    
-    buttons = []
-    for package in SUBSCRIPTIONS["vip"]["packages"]:
-        price_stars = package["price"][0]
-        
-        # Calculate discount
-        discount_percent = int(user.get("promo_discount", 0))
-        promo_code = user.get("promo_code")
-        
-        if discount_percent > 0:
-            is_active, new_percent = is_promo_active(promo_code)
-            if not is_active:
-                discount_percent = 0
-            elif new_percent != discount_percent:
-                discount_percent = new_percent
-
-        if discount_percent > 0:
-            price_stars_final = int(get_discounted_price(price_stars, discount_percent))
-            display_price = f"{price_stars_final} ⭐ ({discount_percent}%)"
-        else:
-            display_price = f"{price_stars} ⭐"
-
-        duration = str(package['duration'])
-
-        buttons.append(
-            [InlineKeyboardButton(
-                f"{display_price} - {get_message(lang, 'subscription.days.' + duration)}",
-                callback_data=f"pay_V{package['id']}"
-            )]
-        )
-        
-    buttons.append([InlineKeyboardButton(get_message(lang, "subscription.back"), callback_data="vip_back")])
-    
-    if call.message and call.message.chat:
-        try:
-            await call.message.edit(
-                get_message(lang, "subscription.packages"),
-                reply_markup=InlineKeyboardMarkup(buttons)
-            )
-        except MessageNotModified:
-            await call.answer()
+    await _show_packages(client, call, "vip")
 
 @Client.on_callback_query(filters.regex("^pay_"))
 async def pay_package(client: Client, call: CallbackQuery):
     # data format: pay_P1 or pay_V1
-    data_str = call.data.split("_")[1]
-    plan_type = data_str[0] # P or V
-    package_id = int(data_str[1:])
-    
+    try:
+        data_str = call.data.split("_")[1]
+        plan_type = data_str[0]
+        package_id = int(data_str[1:])
+        if plan_type not in ("P", "V"):
+            raise ValueError(plan_type)
+    except (IndexError, ValueError):
+        return await call.answer("Package not found", show_alert=True)
+
     user = await storage.get_user(call.from_user.id)
+    if not user:
+        return await call.answer()
     lang = user.get("lang", "en")
-    
-    # Find package
     plan_key = "premium" if plan_type == "P" else "vip"
+
+    if plan_key == "premium" and current_plan(user.get("subscription")) == "vip":
+        await call.answer(get_message(lang, "subscription.already_vip"), show_alert=True)
+        if call.message and call.message.chat:
+            await _render_plan(client, call.message, user, vip=True, edit=True)
+        return
+
     package = next((p for p in SUBSCRIPTIONS[plan_key]["packages"] if p["id"] == package_id), None)
-    
     if not package:
         return await call.answer("Package not found", show_alert=True)
 
     buttons = [[InlineKeyboardButton(get_message(lang, "subscription.pay_btn"), callback_data=f"paymethod_stars_{plan_type}_{package_id}")]]
-
     back_cb = "premium_buy" if plan_type == "P" else "vip_buy"
     buttons.append([InlineKeyboardButton(get_message(lang, "subscription.back"), callback_data=back_cb)])
 
+    await call.answer()
     if call.message and call.message.chat:
         try:
             await call.message.edit(
@@ -244,51 +286,58 @@ async def pay_package(client: Client, call: CallbackQuery):
                 reply_markup=InlineKeyboardMarkup(buttons)
             )
         except MessageNotModified:
-            await call.answer()
+            pass
 
-@Client.on_callback_query(filters.regex("^premium_back$") & ~custom_filters.is_premium())
+@Client.on_callback_query(filters.regex("^premium_back$"))
 async def premium_back(client: Client, call: CallbackQuery):
-    if call.message and call.message.chat:
-        await premium_command(client, call.message, True)
+    await call.answer()
+    user = await storage.get_user(call.from_user.id)
+    if user and call.message and call.message.chat:
+        await _render_plan(client, call.message, user, vip=False, edit=True)
 
-@Client.on_callback_query(filters.regex("^vip_back$") & ~custom_filters.is_premium(is_vip=True))
+@Client.on_callback_query(filters.regex("^vip_back$"))
 async def vip_back(client: Client, call: CallbackQuery):
-    if call.message and call.message.chat:
-        await premium_command(client, call.message, True, True)
+    await call.answer()
+    user = await storage.get_user(call.from_user.id)
+    if user and call.message and call.message.chat:
+        await _render_plan(client, call.message, user, vip=True, edit=True)
 
 @Client.on_callback_query(filters.regex("^paymethod_"))
 async def select_payment_method(client: Client, call: CallbackQuery):
     data = call.data.split("_")
     # paymethod_stars_P_123 -> ['paymethod', 'stars', 'P', '123']
-    method_type = data[1]
-
-    if method_type != "stars":
+    if len(data) != 4 or data[1] != "stars" or data[2] not in ("P", "V"):
         return await call.answer("Only Telegram Stars payments are available.", show_alert=True)
 
     user = await storage.get_user(call.from_user.id)
+    if not user:
+        return await call.answer()
     lang = user.get("lang", "en")
 
     plan_type = data[2]
-    package_id = int(data[3])
+    try:
+        package_id = int(data[3])
+    except ValueError:
+        return await call.answer("Package not found", show_alert=True)
 
     plan_key = "premium" if plan_type == "P" else "vip"
-    info_package = next((p for p in SUBSCRIPTIONS[plan_key]["packages"] if p["id"] == package_id), None)
+    if plan_key == "premium" and current_plan(user.get("subscription")) == "vip":
+        return await call.answer(get_message(lang, "subscription.already_vip"), show_alert=True)
 
+    info_package = next((p for p in SUBSCRIPTIONS[plan_key]["packages"] if p["id"] == package_id), None)
     if not info_package:
         return await call.answer("Package not found", show_alert=True)
 
     price_stars_final = info_package["price"][0]
-
-    discount_percent = int(user.get("promo_discount", 0))
-    promo_code = user.get("promo_code")
-
+    discount_percent, _ = _active_discount(user)
+    if int(user.get("promo_discount") or 0) > 0 and discount_percent == 0:
+        await storage.set_user(call.from_user.id, {"promo_discount": 0, "promo_code": ""})
+        await call.answer(get_message(lang, "promocode.expired_alert"), show_alert=True)
+        if call.message and call.message.chat:
+            await _render_plan(client, call.message, user, vip=plan_key == "vip", edit=True)
+        return
     if discount_percent > 0:
-        is_active, new_percent = is_promo_active(promo_code)
-        if not is_active:
-            await storage.set_user(call.from_user.id, {"promo_discount": 0, "promo_code": ""})
-            await call.answer(get_message(lang, "promocode.expired_alert"), show_alert=True)
-            return await premium_command(client, call.message, back=False)
-        price_stars_final = int(get_discounted_price(price_stars_final, new_percent))
+        price_stars_final = int(get_discounted_price(price_stars_final, discount_percent))
 
     plan_title = "Premium" if plan_key == "premium" else "VIP"
     get_link = await client.create_invoice_link(
@@ -310,4 +359,3 @@ async def select_payment_method(client: Client, call: CallbackQuery):
             get_message(lang, "subscription.pay_info"),
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(get_message(lang, "subscription.pay_btn"), url=get_link)]])
         )
-                 

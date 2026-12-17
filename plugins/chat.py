@@ -4,6 +4,7 @@ from pyrogram.errors import UserIsBlocked, PeerIdInvalid, InputUserDeactivated, 
 from PIL import Image, ImageDraw, ImageFont
 
 from utils import get_message, storage, custom_filters, database, ChatQueue, build_main_keyboard
+from logic import WAIT_NOTICE_SECONDS, report_target, subscription_is_active
 import asyncio
 import re, random, io, time
 
@@ -22,49 +23,114 @@ async def try_send(client, chat_id, text, reply_markup=None):
         await client.send_message(chat_id, text, reply_markup=reply_markup)
     except (UserIsBlocked, PeerIdInvalid, InputUserDeactivated):
         pass
-async def matchmaking(user_id, userdata, to_sex: str, client: Client, premium=False):
+async def _wait_notice(client, user_id, sex, queued_at, premium_gender):
+    """After a wait with no match, reassure the user and offer a fallback
+    instead of leaving them on a silent waiting screen."""
+    await asyncio.sleep(WAIT_NOTICE_SECONDS)
+    try:
+        user = await storage.get_user(user_id)
+        if not user or user.get("status") != "chatting" or user.get("in_chat"):
+            return
+        current = await storage.queue_queued_at(user_id, sex)
+        if current is None or abs(current - queued_at) > 5:
+            return  # matched, cancelled, or a newer search superseded this one
+        lang = user.get("lang")
+        markup = None
+        if premium_gender:
+            markup = InlineKeyboardMarkup([[
+                InlineKeyboardButton(get_message(lang, "chat.btn_random_fallback"),
+                                     callback_data="fallback_random")
+            ]])
+        await try_send(client, user_id, get_message(lang, "chat.still_waiting"),
+                       reply_markup=markup)
+    except Exception:
+        pass
+
+async def matchmaking(user_id, userdata, to_sex: str, client: Client, premium=False, _retry=False):
     from_sex = userdata.get("sex")
     if not from_sex:
         await storage.set_user(user_id, {"status": "standby"})
-        return
+        return None
     user_lang = userdata.get("lang")
-    QUEUE_KEY = f"queue:{from_sex}:{to_sex}"
-    
-    
+    QUEUE_KEY = f"queue2:{from_sex}:{to_sex}"
+
     result = await storage.search_partner(QUEUE_KEY, user_id, from_sex, to_sex, int(premium))
-    status_user = userdata.get('subscription', {}).get('active', False)
+    if not result:
+        return None
+    status_user = subscription_is_active(userdata.get('subscription'))
+
+    if result[0] == "WAITING":
+        queued_at = await storage.queue_queued_at(user_id, from_sex)
+        if queued_at is not None:
+            asyncio.create_task(
+                _wait_notice(client, user_id, from_sex, queued_at, bool(premium)))
+        return result
+
     if result[0] == "MATCH":
+        partner_id = int(result[1])
+        partner_data = None
+        if partner_id != user_id:
+            partner_data = await storage.get_user(partner_id)
+        if not partner_data:
+            # Stale queue entry (offline/deleted partner, or self-match):
+            # clear the half-made chat instead of stranding both users,
+            # then search once more.
+            await asyncio.gather(
+                storage.set_user(user_id, {"in_chat": 0}),
+                storage.set_user(partner_id, {"in_chat": 0}),
+            )
+            if not _retry:
+                return await matchmaking(user_id, userdata, to_sex, client,
+                                         premium, _retry=True)
+            await storage.set_user(user_id, {"status": "standby"})
+            keyboard = await build_main_keyboard(user_lang)
+            await try_send(client, user_id,
+                           get_message(user_lang, "chat.stopped.partner"),
+                           reply_markup=keyboard)
+            return None
+
         if not status_user:
             captcha_count = userdata.get('captcha', 0)
             await storage.set_user(user_id, {'captcha': int(captcha_count) + 1}, chat=True)
-        partner_data = await storage.get_user(int(result[1]))
-        if not partner_data.get('subscription', {}).get('active', False):
+        partner_subscribed = subscription_is_active(partner_data.get('subscription'))
+        if not partner_subscribed:
             captcha_count = partner_data.get('captcha', 0)
-            await storage.set_user(int(result[1]), {'captcha': int(captcha_count) + 1}, chat=True)
+            await storage.set_user(partner_id, {'captcha': int(captcha_count) + 1}, chat=True)
 
         match_msg = get_message(user_lang, "chat.match_found").format(
             get_message(user_lang, "chat.label_gender") if not status_user else partner_data.get('sex')
         )
         partner_lang = partner_data.get("lang")
         match_msg_third = get_message(partner_lang, "chat.match_found").format(
-            get_message(partner_lang, "chat.label_gender") if not partner_data.get('subscription', {}).get('active', False) else userdata.get('sex')
+            get_message(partner_lang, "chat.label_gender") if not partner_subscribed else userdata.get('sex')
         )
-        
-        # Check VIP status
-        is_partner_vip = partner_data.get('subscription', {}).get('plan') == 'vip' and partner_data.get('subscription', {}).get('active', False)
-        is_user_vip = userdata.get('subscription', {}).get('plan') == 'vip' and userdata.get('subscription', {}).get('active', False)
+
+        is_partner_vip = subscription_is_active(partner_data.get('subscription'), required_plan="vip")
+        is_user_vip = subscription_is_active(userdata.get('subscription'), required_plan="vip")
 
         if is_partner_vip:
             match_msg = get_message(user_lang, "vip_label") + match_msg
-        
         if is_user_vip:
             match_msg_third = get_message(partner_lang, "vip_label") + match_msg_third
         await asyncio.gather(
             try_send(client, user_id, match_msg, reply_markup=ReplyKeyboardRemove()),
-            try_send(client, int(result[1]), match_msg_third, reply_markup=ReplyKeyboardRemove())
+            try_send(client, partner_id, match_msg_third, reply_markup=ReplyKeyboardRemove())
         )
 
-    return
+    return result
+
+@Client.on_callback_query(filters.regex("^fallback_random$"))
+async def fallback_random(client: Client, call: CallbackQuery):
+    user_id = call.from_user.id
+    user = await storage.get_user(user_id)
+    await call.answer()
+    if not user or user.get("in_chat"):
+        return
+    await storage.leave_queue(user_id, user.get("sex"))
+    await storage.set_user(user_id, {"status": "chatting"}, chat=True)
+    await try_send(client, user_id, get_message(user.get("lang"), "chat.waiting_match"))
+    await matchmaking(user_id, user, 'A', client)
+
 async def gen_captcha():
     # 1. Genera operazione
     a = random.randint(10, 50)
@@ -146,7 +212,7 @@ async def basic_chat(client: Client, message: Message):
     if not user:
         return
     user_lang = user.get("lang")
-    check_sub = user.get("subscription", {}).get("active", False)
+    check_sub = subscription_is_active(user.get("subscription"))
     get_captcha = user.get("captcha")
     if get_captcha and not check_sub:
         if int(get_captcha) >= 30:
@@ -154,12 +220,11 @@ async def basic_chat(client: Client, message: Message):
             await storage.set_user(user_id, {"captcha_sol": captcha_text})
             await message.reply_photo(captcha, caption=get_message(user_lang, "captcha.go"), reply_markup=markup)
             message.stop_propagation()
+            return
 
     await try_send(client, user_id, get_message(user_lang, "chat.waiting_match"))
-    await asyncio.gather(
-        storage.set_user(user_id, {"status": "chatting"}, chat=True),
-        matchmaking(user_id, user, 'A', client)
-    )
+    await storage.set_user(user_id, {"status": "chatting"}, chat=True)
+    await matchmaking(user_id, user, 'A', client)
     message.stop_propagation()
 
 @Client.on_message(filters.regex("^[👩👨]") & filters.text & filters.private & ~custom_filters.status("chatting") & custom_filters.is_premium(True))
@@ -172,10 +237,8 @@ async def premium_chat(client: Client, message: Message):
 
     await message.reply(get_message(user_lang, "chat.waiting_match"))
     to_sex = "F" if message.text.startswith("👩") else "M"
-    await asyncio.gather(
-        storage.set_user(user_id, {"status": "chatting"}, chat=True),
-        matchmaking(user_id, user, to_sex, client, True)
-    )
+    await storage.set_user(user_id, {"status": "chatting"}, chat=True)
+    await matchmaking(user_id, user, to_sex, client, True)
 
 @Client.on_callback_query(filters.regex(r"^captcha:(\d+)"))
 async def check_captcha(client: Client, callback_query: CallbackQuery):
@@ -301,14 +364,15 @@ async def chatmessage(client: Client, message: Message):
                 message.stop_propagation()
             case '/link':
                 user_chat_lang = user_chat_data.get("lang")
-                button_share = InlineKeyboardMarkup([[InlineKeyboardButton(get_message(user_chat_lang, "chat.btnshareprofile"), url=f"https://t.me/{message.from_user.username}")]])
 
                 last_send = user.get("last_send")
                 if last_send and int(time.time()) - int(last_send) < 60:
                     await try_send(client, user_id, get_message(user.get("lang"), "chat.delaylink"))
                     message.stop_propagation()
+                    return
 
                 if message.from_user.username:
+                    button_share = InlineKeyboardMarkup([[InlineKeyboardButton(get_message(user_chat_lang, "chat.btnshareprofile"), url=f"https://t.me/{message.from_user.username}")]])
                     await message.reply(get_message(user.get("lang"), "chat.linksent"))
                     await try_send(client, user_chat, get_message(user_chat_lang, "chat.partnertext"), reply_markup=button_share)
                     await storage.set_user(user_id, {"last_send": int(time.time())})
@@ -332,44 +396,82 @@ async def chatmessage(client: Client, message: Message):
     })
     message.stop_propagation()
 
+@Client.on_message(filters.command("link") & filters.private)
+async def link_outside_chat(client: Client, message: Message):
+    # In-chat /link is handled by the relay above (group -4, which stops
+    # propagation); reaching here means there is no current partner.
+    user = await storage.get_user(message.from_user.id)
+    lang = user.get("lang") if user else "en"
+    await message.reply(get_message(lang, "chat.link_no_partner"))
+    message.stop_propagation()
+
 @Client.on_message(filters.command("report") & filters.private)
 async def report_user_command(client: Client, message: Message):
     user_id = message.from_user.id
     user = await storage.get_user(user_id)
+    if not user:
+        return
     lang = user.get("lang")
 
-    target_id = int(user.get("last_partner", 0))
+    # Current partner first; last partner only once the chat has ended.
+    target_id = report_target(user, user_id)
 
     if target_id == 0:
         await message.reply(get_message(lang, "report.no_user"))
+        message.stop_propagation()
         return
 
     reasons = get_message(lang, "report.reason")
+    if not isinstance(reasons, dict):
+        reasons = get_message("en", "report.reason")
     keyboard = []
-    
-    # Organize reasons in rows (e.g., 2 per row or 1 per row)
-    # reasons is a dict: key -> label
     for key, label in reasons.items():
         keyboard.append([InlineKeyboardButton(label, callback_data=f"send_report_{target_id}_{key}")])
-    
+    keyboard.append([InlineKeyboardButton(get_message(lang, "report.cancel_btn"), callback_data="report_cancel")])
+
     await message.reply(
         get_message(lang, "report.text"),
         reply_markup=InlineKeyboardMarkup(keyboard)
     )
+    message.stop_propagation()
+
+@Client.on_callback_query(filters.regex("^report_cancel$"))
+async def report_cancel(client: Client, callback_query: CallbackQuery):
+    user = await storage.get_user(callback_query.from_user.id)
+    lang = user.get("lang") if user else "en"
+    await callback_query.answer()
+    if callback_query.message and callback_query.message.chat:
+        try:
+            await callback_query.message.edit_text(get_message(lang, "report.cancelled"))
+        except MessageNotModified:
+            pass
 
 @Client.on_callback_query(filters.regex(r"^send_report_(\d+)_(.+)"))
 async def confirm_report(client: Client, callback_query: CallbackQuery):
-    await callback_query.answer()
     target_id = int(callback_query.matches[0].group(1))
     reason_key = callback_query.matches[0].group(2)
     user_id = callback_query.from_user.id
     user = await storage.get_user(user_id)
+    if not user:
+        await callback_query.answer()
+        return
     lang = user.get("lang")
 
-    await asyncio.gather(
-        database.report_user(user_id, target_id, reason_key),
-        storage.set_user(user_id, {"last_partner": 0})
-    )
+    valid_reasons = get_message("en", "report.reason")
+    if reason_key not in valid_reasons or target_id != report_target(user, user_id):
+        await callback_query.answer(get_message(lang, "report.no_user"), show_alert=True)
+        return
+
+    inserted = await database.report_user(user_id, target_id, reason_key)
+    if inserted is None:
+        await callback_query.answer(get_message(lang, "report.already"), show_alert=True)
+        return
+
+    await callback_query.answer()
+    # Only clear last_partner when reporting after the chat ended; an
+    # in-chat report must not break the current chat state.
+    if not user.get("in_chat"):
+        await storage.set_user(user_id, {"last_partner": 0})
 
     if callback_query.message and callback_query.message.chat:
         try:

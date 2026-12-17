@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from pymongo import AsyncMongoClient
+from pymongo.errors import DuplicateKeyError
 from bson import ObjectId
 import valkey.asyncio as valkey
 from pyrogram import filters
@@ -9,7 +10,15 @@ from pyrogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarku
 import json
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+
+from logic import (
+    QUEUE_TTL_SECONDS,
+    adult_allowed,
+    age_is_adult,
+    parse_subscription,
+    subscription_is_active,
+)
 from pyrogram.errors import FloodWait, InputUserDeactivated, UserIsBlocked, PeerIdInvalid, FileReferenceExpired
 # CONSTANTS
 ADMINS = []
@@ -31,47 +40,52 @@ PAYLOAD_USER = {
     'active': 0
 }
 MATCHMAKING_SCRIPT = """
+-- Queues are sorted sets (queue2:{sex}:{want}) scored by queue timestamp,
+-- so stale entries can be pruned and the longest-waiting partner is first.
 local queue_key = KEYS[1]
 local is_premium = (KEYS[2] == 1)
 local user_id = ARGV[1]
 local from_sex = ARGV[2]
 local to_sex = ARGV[3]
+local now = tonumber(ARGV[4])
+local ttl = tonumber(ARGV[5])
+local stale_before = now - ttl
 
-redis.call("SREM", queue_key, user_id)
+-- The searcher must not be queued anywhere (prevents self-match).
+for _, want in ipairs({"A", "M", "F"}) do
+    redis.call("ZREM", "queue2:"..from_sex..":"..want, user_id)
+end
+
+local candidates = {}
+if is_premium then
+    candidates = {"queue2:"..to_sex..":"..from_sex, "queue2:"..to_sex..":A"}
+elseif to_sex == "A" then
+    local opposite_sex = "F"
+    if from_sex == "F" then opposite_sex = "M" end
+    candidates = {
+        "queue2:"..opposite_sex..":"..from_sex,
+        "queue2:"..opposite_sex..":A",
+        "queue2:"..from_sex..":"..from_sex,
+        "queue2:"..from_sex..":A",
+    }
+else
+    candidates = {"queue2:"..to_sex..":"..from_sex, "queue2:"..to_sex..":A"}
+end
 
 local partner_id = false
-
-if is_premium then
-    partner_id = redis.call("SPOP", "queue:"..to_sex..":"..from_sex)
-    if not partner_id then
-        partner_id = redis.call("SPOP", "queue:"..to_sex..":A")
-    end
-else
-    -- For non-premium: search based on to_sex preference
-    if to_sex == "A" then
-        -- Random match: try opposite sex first, then same sex
-        local opposite_sex = "F"
-        if from_sex == "F" then opposite_sex = "M" end
-        
-        -- Try opposite sex looking for our sex
-        partner_id = redis.call("SPOP", "queue:"..opposite_sex..":"..from_sex)
-        if not partner_id then
-            -- Try opposite sex looking for anyone
-            partner_id = redis.call("SPOP", "queue:"..opposite_sex..":A")
+for _, key in ipairs(candidates) do
+    redis.call("ZREMRANGEBYSCORE", key, "-inf", stale_before)
+    local popped = redis.call("ZPOPMIN", key, 1)
+    if popped[1] then
+        if popped[1] ~= user_id then
+            partner_id = popped[1]
+            break
         end
-        if not partner_id then
-            -- Try same sex looking for our sex
-            partner_id = redis.call("SPOP", "queue:"..from_sex..":"..from_sex)
-        end
-        if not partner_id then
-            -- Try same sex looking for anyone
-            partner_id = redis.call("SPOP", "queue:"..from_sex..":A")
-        end
-    else
-        -- Specific sex requested
-        partner_id = redis.call("SPOP", "queue:"..to_sex..":"..from_sex)
-        if not partner_id then
-            partner_id = redis.call("SPOP", "queue:"..to_sex..":A")
+        -- Stale self-entry: drop it and keep looking in this queue.
+        popped = redis.call("ZPOPMIN", key, 1)
+        if popped[1] and popped[1] ~= user_id then
+            partner_id = popped[1]
+            break
         end
     end
 end
@@ -81,7 +95,7 @@ if partner_id then
     redis.call("HSET", "userdata:"..partner_id, "in_chat", user_id)
     return {"MATCH", partner_id}
 else
-    redis.call("SADD", queue_key, user_id)
+    redis.call("ZADD", queue_key, now, user_id)
     return {"WAITING", false}
 end
 """
@@ -118,18 +132,17 @@ def get_language_data(language: str) -> dict:
     except Exception:
         return {}
 def get_message(language: str, key: str) -> str:
-    data = get_language_data(language)
-    if not data:
-        return key
-
-    try:
-        keys = key.split(".")
-        for k in keys:
-            data = data[k]
-            
-        return data
-    except Exception:
-        return key
+    for lang in (language, "en"):
+        data = get_language_data(lang)
+        if not data:
+            continue
+        try:
+            for k in key.split("."):
+                data = data[k]
+            return data
+        except Exception:
+            continue
+    return key
 def get_available_languages(reset: bool = False) -> list[dict]:
     global SUBSCRIPTIONS, CREATORS
     if reset:
@@ -247,6 +260,51 @@ class Database:
         self.client = AsyncMongoClient(os.getenv("URI_DB"), tz_aware=True)
         self.db = self.client.get_default_database()
         await self.ensure_feedback_index()
+        await self.ensure_indexes()
+
+    async def ensure_indexes(self):
+        if self.db is None:
+            return
+        for collection, keys, kwargs in (
+            ("users", "user_id", {}),
+            ("payments", "charge_id", {"unique": True}),
+            ("payments", [("user_id", 1), ("created_at", -1)], {}),
+            ("reports", [("user_id", 1), ("target_id", 1), ("created_at", -1)], {}),
+        ):
+            try:
+                await self.db[collection].create_index(keys, **kwargs)
+            except Exception as e:
+                logging.error(f"Failed to create index on {collection}: {e}")
+
+    # PAYMENT LEDGER (idempotency + support/refund history)
+    async def get_payment(self, charge_id: str):
+        if self.db is not None and charge_id:
+            return await self.db.payments.find_one({"charge_id": charge_id})
+
+    async def record_payment(self, document: dict) -> bool:
+        """Insert a ledger row; False when this charge was already recorded."""
+        if self.db is None:
+            return True
+        try:
+            await self.db.payments.insert_one(document)
+            return True
+        except DuplicateKeyError:
+            return False
+
+    async def update_payment(self, charge_id: str, data: dict):
+        if self.db is not None and charge_id:
+            return await self.db.payments.update_one(
+                {"charge_id": charge_id}, {"$set": data})
+
+    async def has_later_completed_payment(self, user_id: int, charge_id: str) -> bool:
+        if self.db is None:
+            return False
+        refunded = await self.get_payment(charge_id)
+        query = {"user_id": user_id, "status": "completed",
+                 "charge_id": {"$ne": charge_id}}
+        if refunded and refunded.get("created_at"):
+            query["created_at"] = {"$gt": refunded["created_at"]}
+        return await self.db.payments.count_documents(query) > 0
 
     async def close(self):
         if self.client:
@@ -266,8 +324,21 @@ class Database:
             return await self.db.users.update_one({"user_id": user_id}, {"$set": data})
 
     async def report_user(self, user_id: int, target_id: int, reason: str):
-        if self.db is not None:
-            return await self.db.reports.insert_one({"user_id": user_id, "target_id": target_id, "reason": reason})
+        """Record a report; None when the same report was made in the last
+        24 hours (duplicate guard)."""
+        if self.db is None:
+            return None
+        since = datetime.now(timezone.utc) - timedelta(hours=24)
+        duplicate = await self.db.reports.find_one({
+            "user_id": user_id, "target_id": target_id, "reason": reason,
+            "created_at": {"$gte": since},
+        })
+        if duplicate:
+            return None
+        return await self.db.reports.insert_one({
+            "user_id": user_id, "target_id": target_id, "reason": reason,
+            "created_at": datetime.now(timezone.utc),
+        })
 
     async def get_reports(self, limit: int = 10):
         if self.db is not None:
@@ -469,30 +540,37 @@ class Storage:
     async def search_partner(self, queue_key: str, user_id: int, sex: str, to_sex: str, premium: bool = False):
         if self.matchmaking_sha is None:
             self.matchmaking_sha = await self.client.script_load(MATCHMAKING_SCRIPT)
-        
+
+        args = (2, queue_key, int(premium), user_id, sex, to_sex,
+                time.time(), QUEUE_TTL_SECONDS)
         try:
-            result = await self.client.evalsha(self.matchmaking_sha, 2, queue_key, int(premium), user_id, sex, to_sex)
+            result = await self.client.evalsha(self.matchmaking_sha, *args)
         except Exception:
             self.matchmaking_sha = await self.client.script_load(MATCHMAKING_SCRIPT)
-            result = await self.client.evalsha(self.matchmaking_sha, 2, queue_key, int(premium), user_id, sex, to_sex)
-            
+            result = await self.client.evalsha(self.matchmaking_sha, *args)
+
         return result
 
+    async def queue_queued_at(self, user_id: int, sex: str):
+        """Timestamp of the user's current queue entry, or None."""
+        for want in ("A", "M", "F"):
+            score = await self.client.zscore(f"queue2:{sex}:{want}", user_id)
+            if score is not None:
+                return float(score)
+        return None
+
     async def leave_queue(self, user_id: int, sex: str):
-        """Remove user from all possible matchmaking queues"""
-        queues = [
-            f"queue:{sex}:A",
-            f"queue:{sex}:M",
-            f"queue:{sex}:F"
-        ]
+        """Remove user from all possible matchmaking queues (new sorted-set
+        queues and the legacy set queues, for a safe rollout)."""
         async with self.client.pipeline() as pipe:
-            for q in queues:
-                pipe.srem(q, user_id)
+            for want in ("A", "M", "F"):
+                pipe.zrem(f"queue2:{sex}:{want}", user_id)
+                pipe.srem(f"queue:{sex}:{want}", user_id)
             await pipe.execute()
 
     async def status_subscription(self, user_id: int):
         user = await self.get_user(user_id)
-        return user.get('subscription', {}).get('active', False)
+        return bool(user) and subscription_is_active(user.get('subscription'))
 
     async def is_hot_girls_enabled(self) -> bool:
         val = await self.client.get(HOT_GIRLS_KEY)
@@ -635,14 +713,14 @@ class ChatQueue:
                     if message.photo or message.video:
                         user_data = await storage.get_user(message.from_user.id)
                         subscription = user_data.get('subscription') if user_data else {}
-                        if isinstance(subscription, dict) and subscription.get('active'):
+                        if subscription_is_active(subscription):
                             await message.copy(chat_id, reply_to_message_id=message.reply_to_message_id, protect_content=allowforward, has_spoiler=hidecontent)
                         else:
                             await message.reply(get_message(user_data.get('lang'), "subscription.sub_required"))
                     elif message.sticker or message.animation:
                         user_data = await storage.get_user(message.from_user.id)
                         subscription = user_data.get('subscription') if user_data else {}
-                        if isinstance(subscription, dict) and subscription.get('active'):
+                        if subscription_is_active(subscription):
                             await message.copy(chat_id, reply_to_message_id=message.reply_to_message_id, protect_content=allowforward)
                         else:
                             await message.reply(get_message(user_data.get('lang'), "subscription.sub_required_sticker"))
@@ -712,12 +790,24 @@ class CustomFilters:
             if message.from_user is None:
                 return False
             user = await storage.get_user(message.from_user.id)
-            if user:
-                if not user.get("adult"):
-                    userlang = user.get("lang") or "en"
-                    await message.reply(get_message(userlang, "sexchat.warning"), reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(get_message(userlang, "sexchat.accept"), callback_data="accept")]]), disable_web_page_preview=True)
-                    return False
+            if not user:
+                return False
+            if adult_allowed(user):
                 return True
+            userlang = user.get("lang") or "en"
+            # 18+ requires stored age >= 18 as well as the accept flag;
+            # under-age/unknown-age users never see the accept button.
+            if not age_is_adult(user):
+                try:
+                    await message.reply(get_message(userlang, "sexchat.age_restricted"))
+                except Exception:
+                    pass
+                return False
+            try:
+                await message.reply(get_message(userlang, "sexchat.warning"), reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(get_message(userlang, "sexchat.accept"), callback_data="accept")]]), disable_web_page_preview=True)
+            except Exception:
+                pass
+            return False
         return filters.create(func)
     def status(self, value: str):
         async def func(flt, __, message: Message):
@@ -757,7 +847,7 @@ class CustomFilters:
             if message is None or message.chat is None:
                 return False
             lang = user.get("lang") or "en"
-            check_sub = user.get("subscription", {}).get("active")
+            check_sub = subscription_is_active(user.get("subscription"))
             if not check_sub:
                 if flt.warn_message:
                     try:
@@ -769,7 +859,7 @@ class CustomFilters:
             if not flt.is_vip:
                 return True
             else:
-                is_user_vip = user.get("subscription", {}).get("plan") == "vip"
+                is_user_vip = subscription_is_active(user.get("subscription"), required_plan="vip")
                 if flt.warn_message and not is_user_vip:
                     try:
                         await message.reply(get_message(lang, "subscription.upgrade_to_vip"), reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(get_message(lang, "subscription.btn_buy_vip"), callback_data="vip_buy")]]))
@@ -879,6 +969,11 @@ async def build_main_keyboard(lang: str) -> ReplyKeyboardMarkup:
             new_row = [btn for btn in row if not str(btn).startswith("🔥")]
             if new_row:
                 filtered_rows.append(new_row)
+    # Monetisation/help entry points must not be command-only. Language
+    # files without the row get the English labels (handlers match on
+    # the leading emoji, so they work in every language).
+    if not any("💎" in str(btn) for row in filtered_rows for btn in row):
+        filtered_rows.append(["💎 Premium", "👑 VIP", "❓ Help"])
     return ReplyKeyboardMarkup(filtered_rows, resize_keyboard=True)
 
 import sys

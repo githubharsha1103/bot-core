@@ -148,7 +148,7 @@ async def settings_callback(client: Client, query: CallbackQuery):
 
     await asyncio.gather(*tasks)
     
-@Client.on_callback_query(filters.regex("^lang") & ~custom_filters.status("chatting"))
+@Client.on_callback_query(filters.regex(r"^(lang|setlang_[a-z]{2})$") & ~custom_filters.status("chatting"))
 async def select_language(client: Client, query: CallbackQuery):
     await query.answer()
     user = await storage.get_user(query.from_user.id)
@@ -183,7 +183,7 @@ async def select_language(client: Client, query: CallbackQuery):
     for lang in languages:
         if c % 2 == 0:
             buttons.append([])
-        buttons[c // 2].append(InlineKeyboardButton(lang['name'], callback_data=f"lang_{lang['code']}"))
+        buttons[c // 2].append(InlineKeyboardButton(lang['name'], callback_data=f"setlang_{lang['code']}"))
         c += 1
     
     if query.message and query.message.chat:

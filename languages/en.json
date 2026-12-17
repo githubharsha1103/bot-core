@@ -21,6 +21,11 @@
         ],
         [
             "🔥 Hot Girls (18+)"
+        ],
+        [
+            "💎 Premium",
+            "👑 VIP",
+            "❓ Help"
         ]
     ],
     "sexchat": {
@@ -44,7 +49,8 @@
         "album_info": "**🚀 NEW ARRIVALS EVERY MONTH! 🚀**\n\nDon't miss a detail! 🔞\nThe album is **constantly growing**. Every 30 days we add **new 18+ content** to keep excitement at the max. 🍑✨\n\n📸 __New Photos__\n📽️ __New Videos__\n\n**Check back often so you don't miss anything! 🍒**",
         "album_not_found": "❌ **NO CONTENT YET** ❌\n\nThis creator hasn't uploaded photos to the album yet. 😔\n\n**Stay tuned!** New content is added frequently. Come back soon so you don't miss the news! 🔥",
         "vip_group_info": "👑 **WELCOME TO THE VIP CLUB** 👑\n\n✨ Join the exclusive group for VIP members!\n\n🔹 Unleashed content\n🔹 Exclusive previews\n🔹 Priority chat\n\n__Approval in the group is immediate.__\n👇 Click below to join!",
-        "join_group": "🍑 JOIN"
+        "join_group": "🍑 JOIN",
+        "age_restricted": "🔞 This section is for adults only (18+). Your registered age does not allow access."
     },
     "settings": {
         "label": "⚙️ **Settings**\n\n🔐 **Forwarding:** {}\n🫣 **Photo/Video:** {}",
@@ -100,7 +106,10 @@
         "nolinksent": "🚧 **To send your link, set a username in your Telegram account**",
         "btnshareprofile": "📤️ View Partner Profile",
         "no_links": "⚠️ **Sending links or usernames is not allowed!**",
-        "media_expired": "⚠️ **The media cannot be sent** - Please resend the file."
+        "media_expired": "⚠️ **The media cannot be sent** - Please resend the file.",
+        "still_waiting": "⏳ **Still searching...**\n\nNo match yet — we are still looking. You can keep waiting or /stop to cancel.",
+        "btn_random_fallback": "🎲 Try Random Chat",
+        "link_no_partner": "🔗 /link works during a chat: start a chat first, then send /link to share your profile with your partner."
     },
     "commands": {
         "match": "👤 Find a random user",
@@ -119,7 +128,9 @@
         "valid": "✅ **Promo Code Applied!**\n\nYou got a {}% discount on all packages.",
         "invalid": "❌ **Invalid Promo Code**\n\nCheck the code and try again with /promocode",
         "already_active": "⚠️ **Promo Code Already Active**\n\nYou already have a {}% discount applied.",
-        "expired_alert": "⚠️ **The promo code is no longer active!**"
+        "expired_alert": "⚠️ **The promo code is no longer active!**",
+        "cancel_btn": "❌ Cancel",
+        "cancelled": "❌ Promo code entry cancelled."
     },
     "subscription": {
         "info": "🔥 **Premium Plan Benefits**\n\nUnlock the full experience with our Premium Plan! Here's what you get:\n\n1. 👩‍❤️‍💋‍👨 **Gender Based Matching:** Choose if you want to match with guys or girls — it's up to you!\n2. ❌ **Ad-Free Experience:** Enjoy uninterrupted conversations without any ads.\n3. 📸 **Send Photos, GIFs and Videos:** Premium users can share rich media to make chats more expressive and fun.\n4. **🚀 Priority Matching Channel:** X10 matching efficiency\n5. 🌐 **Translate Messages:** Translate your partner's messages.\n6. 🧩 **No Captcha:** Start chatting instantly without any verifications.\n\n__No refunds will be issued.__\n**Select the duration to buy.** __The longer the duration, the bigger the discount!__👇",
@@ -155,7 +166,10 @@
         },
         "expired": "⏳😔 **Your subscription has expired!**\n\nRenew now to continue enjoying exclusive benefits.",
         "status_active": "⏳ **Your subscription is Active!**\n\n💎 **Plan:** {plan}\n📅 **Expires on:** {expiry}",
-        "upgrade_to_vip": "⭐️ **Upgrade to VIP!**\n\n💎 To use this feature, please upgrade your subscription to **VIP** ✨"
+        "upgrade_to_vip": "⭐️ **Upgrade to VIP!**\n\n💎 To use this feature, please upgrade your subscription to **VIP** ✨",
+        "btn_extend": "💳 Extend Premium",
+        "btn_extend_vip": "💳 Extend VIP",
+        "already_vip": "👑 You already have VIP. Extend VIP instead of buying Premium."
     },
     "about_text": "🤖 **About Flirty Bot**\n\nFlirty is your advanced anonymous chat companion! 🚀\n\n**Main Features:**\n🎲 **Random Chat:** Connect instantly with strangers.\n🚻 **Gender Selection:** Choose to chat with Males or Females (Premium).\n😈 **Hot Girls (18+):** Verified adult mode for spicy conversations.\n\n**Premium Perks:**\n✨ Gender Filter\n📸 Photo/Video Sharing\n🚫 No Ads\n🌐 Real-time Translation\n\nStay anonymous and have fun! 🛡️",
     "ban_alert": "🚫 **You have been banned!** 😔\n\nYou cannot use the bot",
@@ -173,7 +187,10 @@
             "insults": "🤬 Insults"
         },
         "success": "🚨 **User reported successfully!**\n\n🙏 Thanks for helping keep the community safe!",
-        "no_user": "⚠️ No recent user found to report."
+        "no_user": "⚠️ No recent user found to report.",
+        "cancel_btn": "❌ Cancel",
+        "cancelled": "Report cancelled.",
+        "already": "⚠️ You already reported this user recently."
     },
     "comingsoon": "⚡ __This feature is coming soon__",
     "vip_label": "👑 **You are chatting with a VIP user**\n",
@@ -189,5 +206,6 @@
         "success": "🎉 **Thank you for your feedback!**\n\n✅ Your submission has been received successfully.\n\n🙏 We truly appreciate your time!",
         "error": "❌ **Oops, something went wrong!**\n\n🔄 Please try again later.",
         "timeout": "⏰ **Feedback timed out!**\n\nYou didn't respond in time.\n💡 Type `/feedback` to start again."
-    }
+    },
+    "about_rules": "📜 **Rules**\n• Be respectful — no harassment, spam or scams.\n• Do not share personal information without consent.\n• 18+ features are for adults only.\n• Report abuse with /report. Terms: https://telegra.ph/Terms-and-Conditions--Flirty-12-31"
 }

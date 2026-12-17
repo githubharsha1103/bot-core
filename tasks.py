@@ -1,6 +1,8 @@
 import asyncio
 import logging
 from utils import storage, database, get_message, GROUP_ID
+from logic import subscription_expiry, subscription_is_active
+from datetime import datetime, timezone
 from pyrogram.enums import ChatMemberStatus
 from pyrogram import Client
 from pyrogram.errors import UserNotParticipant, InputUserDeactivated, UserIsBlocked
@@ -18,15 +20,22 @@ async def check_subscriptions(client: Client):
                 
                 # Get user data first to know language
                 user_data = await storage.get_user(user_id)
-                
+
+                # A renewal after this entry was queued moves the real
+                # expiry forward; never expire a still-valid subscription.
+                if user_data and subscription_is_active(user_data.get('subscription')):
+                    expiry = subscription_expiry(user_data.get('subscription'))
+                    if expiry:
+                        await storage.add_subscription(user_id, expiry.timestamp())
+                    continue
+
                 # Update DB
                 await database.update_user(user_id, {"subscription.active": False})
                 
                 # Update Cache
-                if user_data:
-                    if 'subscription' in user_data:
-                         user_data['subscription']['active'] = False
-                         await storage.set_user(user_id, user_data)
+                if user_data and isinstance(user_data.get('subscription'), dict):
+                    user_data['subscription']['active'] = False
+                    await storage.set_user(user_id, user_data)
                 
                 # Remove from ZSET
                 await storage.remove_subscription(user_id)

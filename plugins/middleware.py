@@ -2,6 +2,7 @@ from pyrogram import Client, filters
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, ChatJoinRequest
 
 from utils import get_available_languages, get_message, storage, database
+from logic import subscription_is_active
 
 COUNTRIES = [
     ("🇺🇸 America", "America"), ("🇮🇳 India", "India"),
@@ -164,11 +165,8 @@ async def middleware(client: Client, message: Message):
 async def check_subscription(client: Client, joinchat: ChatJoinRequest):
     user_id = joinchat.from_user.id
     user = await storage.get_user(user_id)
-    if user and user.get('subscription', {}).get('active'):
-        if user['subscription']['plan'] == 'vip':
-            await joinchat.approve()
-        else:
-            await joinchat.decline()
+    if user and subscription_is_active(user.get('subscription'), required_plan="vip"):
+        await joinchat.approve()
     else:
         await joinchat.decline()
     joinchat.stop_propagation()
