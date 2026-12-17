@@ -4,7 +4,17 @@ from pyrogram.errors import UserIsBlocked, PeerIdInvalid, InputUserDeactivated, 
 from PIL import Image, ImageDraw, ImageFont
 
 from utils import get_message, storage, custom_filters, database, ChatQueue, build_main_keyboard
-from logic import WAIT_NOTICE_SECONDS, report_target, subscription_is_active
+from logic import (
+    RECONNECT_COOLDOWN_SECONDS,
+    RECONNECT_TTL_SECONDS,
+    WAIT_NOTICE_SECONDS,
+    normalize_vip_filters,
+    partner_info,
+    reconnect_eligibility,
+    report_target,
+    subscription_is_active,
+    vip_filters_active,
+)
 import asyncio
 import re, random, io, time
 
@@ -23,9 +33,12 @@ async def try_send(client, chat_id, text, reply_markup=None):
         await client.send_message(chat_id, text, reply_markup=reply_markup)
     except (UserIsBlocked, PeerIdInvalid, InputUserDeactivated):
         pass
-async def _wait_notice(client, user_id, sex, queued_at, premium_gender):
-    """After a wait with no match, reassure the user and offer a fallback
-    instead of leaving them on a silent waiting screen."""
+async def _wait_notice(client, user_id, sex, queued_at, premium_gender,
+                       filters_active=False):
+    """After a wait with no match, reassure the user and offer fallbacks
+    instead of leaving them on a silent waiting screen. A VIP whose
+    age/country filters may be too narrow can drop them for this
+    search instead of waiting forever."""
     await asyncio.sleep(WAIT_NOTICE_SECONDS)
     try:
         user = await storage.get_user(user_id)
@@ -35,26 +48,69 @@ async def _wait_notice(client, user_id, sex, queued_at, premium_gender):
         if current is None or abs(current - queued_at) > 5:
             return  # matched, cancelled, or a newer search superseded this one
         lang = user.get("lang")
-        markup = None
+        rows = []
+        if filters_active:
+            rows.append([InlineKeyboardButton(
+                get_message(lang, "vip.btn_no_filter_fallback"),
+                callback_data="fallback_nofilter")])
         if premium_gender:
-            markup = InlineKeyboardMarkup([[
-                InlineKeyboardButton(get_message(lang, "chat.btn_random_fallback"),
-                                     callback_data="fallback_random")
-            ]])
+            rows.append([InlineKeyboardButton(
+                get_message(lang, "chat.btn_random_fallback"),
+                callback_data="fallback_random")])
+        markup = InlineKeyboardMarkup(rows) if rows else None
         await try_send(client, user_id, get_message(lang, "chat.still_waiting"),
                        reply_markup=markup)
     except Exception:
         pass
 
-async def matchmaking(user_id, userdata, to_sex: str, client: Client, premium=False, _retry=False):
+def _is_vip(user):
+    return bool(user) and subscription_is_active(
+        user.get("subscription"), required_plan="vip")
+
+def _match_text(viewer, partner):
+    """Match message for one side: VIP badge when the partner is VIP,
+    gender for paid viewers, and partner age/country for VIP viewers."""
+    lang = viewer.get("lang")
+    paid = subscription_is_active(viewer.get("subscription"))
+    text = get_message(lang, "chat.match_found").format(
+        partner.get("sex") if paid else get_message(lang, "chat.label_gender"))
+    if _is_vip(partner):
+        text = get_message(lang, "vip_label") + text
+    if _is_vip(viewer):
+        info = partner_info(partner)
+        unknown = get_message(lang, "vip.unknown")
+        text += "\n" + get_message(lang, "vip.partner_info").format(
+            gender=info["gender"] or unknown,
+            age=info["age"] if info["age"] is not None else unknown,
+            country=info["country"] or unknown)
+    return text
+
+async def _send_match_messages(client, user_id, userdata, partner_id, partner_data):
+    await asyncio.gather(
+        try_send(client, user_id, _match_text(userdata, partner_data),
+                 reply_markup=ReplyKeyboardRemove()),
+        try_send(client, partner_id, _match_text(partner_data, userdata),
+                 reply_markup=ReplyKeyboardRemove())
+    )
+
+async def matchmaking(user_id, userdata, to_sex: str, client: Client,
+                      premium=False, use_filters=True, _retry=False):
     from_sex = userdata.get("sex")
     if not from_sex:
         await storage.set_user(user_id, {"status": "standby"})
         return None
     user_lang = userdata.get("lang")
     QUEUE_KEY = f"queue2:{from_sex}:{to_sex}"
+    is_vip = _is_vip(userdata)
+    # VIP includes Premium gender search; filters only for VIP.
+    filters = normalize_vip_filters(userdata.get("vip_filters")) \
+        if is_vip and use_filters else None
+    await storage.set_user(user_id, {"search_want": to_sex}, chat=True)
 
-    result = await storage.search_partner(QUEUE_KEY, user_id, from_sex, to_sex, int(premium))
+    result = await storage.search_partner(
+        QUEUE_KEY, user_id, from_sex, to_sex, int(premium),
+        vip=is_vip, filters=filters,
+        age=userdata.get("age"), country=userdata.get("country"))
     if not result:
         return None
     status_user = subscription_is_active(userdata.get('subscription'))
@@ -62,8 +118,9 @@ async def matchmaking(user_id, userdata, to_sex: str, client: Client, premium=Fa
     if result[0] == "WAITING":
         queued_at = await storage.queue_queued_at(user_id, from_sex)
         if queued_at is not None:
-            asyncio.create_task(
-                _wait_notice(client, user_id, from_sex, queued_at, bool(premium)))
+            asyncio.create_task(_wait_notice(
+                client, user_id, from_sex, queued_at, bool(premium),
+                filters_active=bool(filters and vip_filters_active(filters))))
         return result
 
     if result[0] == "MATCH":
@@ -81,7 +138,8 @@ async def matchmaking(user_id, userdata, to_sex: str, client: Client, premium=Fa
             )
             if not _retry:
                 return await matchmaking(user_id, userdata, to_sex, client,
-                                         premium, _retry=True)
+                                         premium, use_filters=use_filters,
+                                         _retry=True)
             await storage.set_user(user_id, {"status": "standby"})
             keyboard = await build_main_keyboard(user_lang)
             await try_send(client, user_id,
@@ -97,25 +155,8 @@ async def matchmaking(user_id, userdata, to_sex: str, client: Client, premium=Fa
             captcha_count = partner_data.get('captcha', 0)
             await storage.set_user(partner_id, {'captcha': int(captcha_count) + 1}, chat=True)
 
-        match_msg = get_message(user_lang, "chat.match_found").format(
-            get_message(user_lang, "chat.label_gender") if not status_user else partner_data.get('sex')
-        )
-        partner_lang = partner_data.get("lang")
-        match_msg_third = get_message(partner_lang, "chat.match_found").format(
-            get_message(partner_lang, "chat.label_gender") if not partner_subscribed else userdata.get('sex')
-        )
-
-        is_partner_vip = subscription_is_active(partner_data.get('subscription'), required_plan="vip")
-        is_user_vip = subscription_is_active(userdata.get('subscription'), required_plan="vip")
-
-        if is_partner_vip:
-            match_msg = get_message(user_lang, "vip_label") + match_msg
-        if is_user_vip:
-            match_msg_third = get_message(partner_lang, "vip_label") + match_msg_third
-        await asyncio.gather(
-            try_send(client, user_id, match_msg, reply_markup=ReplyKeyboardRemove()),
-            try_send(client, partner_id, match_msg_third, reply_markup=ReplyKeyboardRemove())
-        )
+        await _send_match_messages(client, user_id, userdata,
+                                   partner_id, partner_data)
 
     return result
 
@@ -130,6 +171,24 @@ async def fallback_random(client: Client, call: CallbackQuery):
     await storage.set_user(user_id, {"status": "chatting"}, chat=True)
     await try_send(client, user_id, get_message(user.get("lang"), "chat.waiting_match"))
     await matchmaking(user_id, user, 'A', client)
+
+@Client.on_callback_query(filters.regex("^fallback_nofilter$"))
+async def fallback_nofilter(client: Client, call: CallbackQuery):
+    """VIP drops age/country filters for this search only; the saved
+    filters stay untouched for the next search."""
+    user_id = call.from_user.id
+    user = await storage.get_user(user_id)
+    await call.answer()
+    if not user or user.get("in_chat") or not _is_vip(user):
+        return
+    to_sex = user.get("search_want") or 'A'
+    if to_sex not in ("A", "M", "F"):
+        to_sex = 'A'
+    await storage.leave_queue(user_id, user.get("sex"))
+    await storage.set_user(user_id, {"status": "chatting"}, chat=True)
+    await try_send(client, user_id, get_message(user.get("lang"), "chat.waiting_match"))
+    await matchmaking(user_id, user, to_sex, client,
+                      premium=to_sex in ("M", "F"), use_filters=False)
 
 async def gen_captcha():
     # 1. Genera operazione
@@ -361,6 +420,16 @@ async def chatmessage(client: Client, message: Message):
                     try_send(client, user_id, get_message(user.get("lang"), "chat.stopped.you"), reply_markup=user_keyboard),
                     try_send(client, user_chat, get_message(user_chat_lang, "chat.stopped.partner"), reply_markup=partner_keyboard)
                 )
+                # VIPs can ask to reconnect with this partner.
+                for vip_id, vip_user in ((user_id, user), (user_chat, user_chat_data)):
+                    if _is_vip(vip_user):
+                        await try_send(
+                            client, vip_id,
+                            get_message(vip_user.get("lang"), "vip.reconnect_offer"),
+                            reply_markup=InlineKeyboardMarkup([[
+                                InlineKeyboardButton(
+                                    get_message(vip_user.get("lang"), "vip.btn_reconnect"),
+                                    callback_data="reconnect_last")]]))
                 message.stop_propagation()
             case '/link':
                 user_chat_lang = user_chat_data.get("lang")
@@ -480,3 +549,159 @@ async def confirm_report(client: Client, callback_query: CallbackQuery):
             )
         except MessageNotModified:
             pass
+
+# --- VIP reconnect with last partner -------------------------------------
+# Consent model: a partner who is actively searching is matched
+# directly; an idle partner gets an accept/decline request that
+# expires. One pending request per user, a cooldown per pair, and a
+# report in either direction blocks reconnect entirely.
+
+async def _start_reconnected_chat(client, requester_id, requester,
+                                  partner_id, partner):
+    await asyncio.gather(
+        storage.leave_queue(requester_id, requester.get("sex")),
+        storage.leave_queue(partner_id, partner.get("sex")),
+    )
+    await asyncio.gather(
+        storage.set_user(requester_id,
+                         {"status": "chatting", "in_chat": partner_id}, chat=True),
+        storage.set_user(partner_id,
+                         {"status": "chatting", "in_chat": requester_id}, chat=True),
+    )
+    await _send_match_messages(client, requester_id, requester,
+                               partner_id, partner)
+
+async def _request_reconnect(client, user_id, user):
+    lang = user.get("lang")
+    if not _is_vip(user):
+        await try_send(
+            client, user_id, get_message(lang, "subscription.upgrade_to_vip"),
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    get_message(lang, "subscription.btn_buy_vip"),
+                    callback_data="vip_buy")]]))
+        return
+    try:
+        partner_id = int(user.get("last_partner") or 0)
+    except (TypeError, ValueError):
+        partner_id = 0
+    partner = await storage.get_user(partner_id) if partner_id else None
+
+    pending = bool(await storage.client.get(f"reconnect:from:{user_id}"))
+    cooldown = bool(partner_id and await storage.client.get(
+        f"reconnect:cool:{user_id}:{partner_id}"))
+    reported = False
+    if partner_id:
+        reported = await database.has_reported(partner_id, user_id) or \
+            await database.has_reported(user_id, partner_id)
+
+    ok, reason = reconnect_eligibility(
+        user, partner, reported_either=reported,
+        cooldown=cooldown, pending=pending)
+    if not ok:
+        key = {
+            "not_vip": "subscription.upgrade_to_vip",
+            "in_chat": "vip.reconnect_in_chat",
+            "no_partner": "vip.reconnect_no_partner",
+            "pending": "vip.reconnect_pending",
+            "cooldown": "vip.reconnect_cooldown",
+        }.get(reason, "vip.reconnect_unavailable")
+        await try_send(client, user_id, get_message(lang, key))
+        return
+
+    # Partner is actively searching: that is consent to chat, match now.
+    if partner.get("status") == "chatting" and \
+            await storage.queue_queued_at(partner_id, partner.get("sex")) is not None:
+        await _start_reconnected_chat(client, user_id, user, partner_id, partner)
+        return
+
+    # Idle partner: one pending request, expiring, with pair cooldown.
+    if not await storage.client.set(
+            f"reconnect:from:{user_id}", partner_id,
+            nx=True, ex=RECONNECT_TTL_SECONDS):
+        await try_send(client, user_id, get_message(lang, "vip.reconnect_pending"))
+        return
+    if not await storage.client.set(
+            f"reconnect:to:{partner_id}", user_id,
+            nx=True, ex=RECONNECT_TTL_SECONDS):
+        await storage.client.delete(f"reconnect:from:{user_id}")
+        await try_send(client, user_id, get_message(lang, "vip.reconnect_unavailable"))
+        return
+    await storage.client.set(
+        f"reconnect:cool:{user_id}:{partner_id}", "1",
+        ex=RECONNECT_COOLDOWN_SECONDS)
+
+    partner_lang = partner.get("lang")
+    await try_send(
+        client, partner_id, get_message(partner_lang, "vip.reconnect_request"),
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton(
+                get_message(partner_lang, "vip.btn_reconnect_accept"),
+                callback_data=f"reconnect_accept_{user_id}"),
+            InlineKeyboardButton(
+                get_message(partner_lang, "vip.btn_reconnect_decline"),
+                callback_data=f"reconnect_decline_{user_id}"),
+        ]]))
+    await try_send(client, user_id, get_message(lang, "vip.reconnect_sent"))
+
+@Client.on_message(filters.command("reconnect") & filters.private)
+async def reconnect_command(client: Client, message: Message):
+    user = await storage.get_user(message.from_user.id)
+    if user:
+        await _request_reconnect(client, message.from_user.id, user)
+    message.stop_propagation()
+
+@Client.on_callback_query(filters.regex("^reconnect_last$"))
+async def reconnect_last(client: Client, call: CallbackQuery):
+    await call.answer()
+    user = await storage.get_user(call.from_user.id)
+    if user:
+        await _request_reconnect(client, call.from_user.id, user)
+
+async def _clear_reconnect(requester_id, partner_id):
+    await storage.client.delete(
+        f"reconnect:from:{requester_id}", f"reconnect:to:{partner_id}")
+
+@Client.on_callback_query(filters.regex(r"^reconnect_(accept|decline)_(\d+)$"))
+async def reconnect_answer(client: Client, call: CallbackQuery):
+    action = call.matches[0].group(1)
+    requester_id = int(call.matches[0].group(2))
+    partner_id = call.from_user.id
+    partner = await storage.get_user(partner_id)
+    lang = partner.get("lang") if partner else "en"
+    await call.answer()
+
+    pending_from = await storage.client.get(f"reconnect:to:{partner_id}")
+    if pending_from is None or int(pending_from) != requester_id:
+        if call.message and call.message.chat:
+            try:
+                await call.message.edit_text(
+                    get_message(lang, "vip.reconnect_expired"))
+            except MessageNotModified:
+                pass
+        return
+    await _clear_reconnect(requester_id, partner_id)
+
+    requester = await storage.get_user(requester_id)
+    if action == "decline" or not requester or not partner \
+            or requester.get("in_chat") or partner.get("in_chat") \
+            or not _is_vip(requester):
+        if requester:
+            await try_send(client, requester_id, get_message(
+                requester.get("lang"), "vip.reconnect_declined"))
+        if call.message and call.message.chat:
+            try:
+                await call.message.edit_text(
+                    get_message(lang, "vip.reconnect_declined_self"))
+            except MessageNotModified:
+                pass
+        return
+
+    if call.message and call.message.chat:
+        try:
+            await call.message.edit_text(
+                get_message(lang, "vip.reconnect_accepted"))
+        except MessageNotModified:
+            pass
+    await _start_reconnected_chat(client, requester_id, requester,
+                                  partner_id, partner)

@@ -12,6 +12,18 @@ QUEUE_TTL_SECONDS = 300          # matchmaking queue entries older than this are
 WAIT_NOTICE_SECONDS = 120        # tell a waiting user we are still searching
 PAID_PLANS = ("premium", "vip")
 
+# VIP priority matching: VIP waiters are picked before free/premium
+# waiters, except that a non-VIP waiter who has already waited this
+# long goes first (aging), so free users are never starved forever.
+VIP_AGING_SECONDS = 90
+# Reconnect: a request stays answerable this long, and the same
+# partner cannot be re-requested inside the cooldown (anti-spam).
+RECONNECT_TTL_SECONDS = 120
+RECONNECT_COOLDOWN_SECONDS = 600
+# VIP age-filter choices. Ranges deliberately start at 18: the filter
+# must never be usable to target minors. (0, 0) means "any age".
+VIP_AGE_RANGES = ((0, 0), (18, 24), (25, 34), (35, 44), (45, 80))
+
 
 def _truthy(value):
     if isinstance(value, str):
@@ -265,3 +277,121 @@ def queue_entry_is_stale(queued_at, now=None, ttl=QUEUE_TTL_SECONDS):
     now_ts = (parse_datetime(now) or datetime.now(timezone.utc)).timestamp() \
         if not isinstance(now, (int, float)) else float(now)
     return queued_at <= now_ts - ttl
+
+
+# --- VIP partner filters -------------------------------------------------
+
+def normalize_vip_filters(raw):
+    """Canonical VIP filter dict from Mongo/Valkey/JSON shapes.
+
+    Returns {"age_min": int, "age_max": int, "country": str} where
+    age_min == 0 means any age and country == "" means any country.
+    Invalid values degrade to "any" rather than blocking matches.
+    """
+    data = parse_subscription(raw)  # same dict/JSON-string handling
+    age_min = parse_age(data.get("age_min")) or 0
+    age_max = parse_age(data.get("age_max")) or 0
+    if (age_min, age_max) not in VIP_AGE_RANGES:
+        age_min, age_max = 0, 0
+    country = data.get("country") or ""
+    if not isinstance(country, str) or country.strip().lower() in ("", "earth", "any"):
+        country = ""
+    else:
+        country = country.strip()
+    return {"age_min": age_min, "age_max": age_max, "country": country}
+
+
+def vip_filters_active(filters):
+    f = normalize_vip_filters(filters)
+    return bool(f["age_min"] or f["country"])
+
+
+def partner_matches_filters(partner, filters):
+    """True when ``partner`` satisfies a VIP user's filters.
+
+    Unknown age/country never satisfies an active filter: a VIP who
+    asked for e.g. India must not silently get an unknown country.
+    """
+    f = normalize_vip_filters(filters)
+    if not partner:
+        return not vip_filters_active(f)
+    if f["age_min"]:
+        age = parse_age(partner.get("age"))
+        if age is None or not f["age_min"] <= age <= f["age_max"]:
+            return False
+    if f["country"] and (partner.get("country") or "") != f["country"]:
+        return False
+    return True
+
+
+def choose_candidate(heads, now, aging=VIP_AGING_SECONDS):
+    """Pick the winning queue head; mirrors the matchmaking Lua.
+
+    ``heads`` is an iterable of {"id", "score", "tier"} where tier is
+    "vip" or "normal" and score is the queue timestamp. Rule:
+    1. A normal waiter aged >= ``aging`` seconds goes first (oldest).
+    2. Otherwise the oldest VIP waiter.
+    3. Otherwise the oldest normal waiter.
+    Returns the chosen head dict, or None.
+    """
+    heads = [h for h in heads if h]
+    if not heads:
+        return None
+    aged = [h for h in heads
+            if h.get("tier") != "vip" and now - float(h["score"]) >= aging]
+    if aged:
+        return min(aged, key=lambda h: float(h["score"]))
+    vip = [h for h in heads if h.get("tier") == "vip"]
+    if vip:
+        return min(vip, key=lambda h: float(h["score"]))
+    return min(heads, key=lambda h: float(h["score"]))
+
+
+def partner_info(partner):
+    """Sanitised partner details shown to a VIP viewer on match.
+
+    Exact age is only shown for adults; a minor's age is never
+    disclosed. Missing values come back as None.
+    """
+    partner = partner or {}
+    age = parse_age(partner.get("age"))
+    return {
+        "gender": partner.get("sex") if partner.get("sex") in ("M", "F") else None,
+        "age": age if age is not None and age >= 18 else None,
+        "country": (partner.get("country") or None)
+                   if (partner.get("country") or "") not in ("", "Earth") else None,
+    }
+
+
+def is_banned(user):
+    ban = parse_subscription((user or {}).get("ban"))
+    return _truthy(ban.get("active"))
+
+
+def reconnect_eligibility(requester, partner, reported_either=False,
+                          cooldown=False, pending=False):
+    """(ok, reason) for a VIP reconnect request to the last partner.
+
+    Consent is handled by the caller (partner searching = direct
+    match, partner idle = accept/decline request); this checks the
+    hard blocks: VIP status, a real last partner, neither side in a
+    chat, no ban, no report between them, no spam cooldown/pending.
+    """
+    if not requester or not subscription_is_active(
+            requester.get("subscription"), required_plan="vip"):
+        return False, "not_vip"
+    if requester.get("in_chat"):
+        return False, "in_chat"
+    if not partner:
+        return False, "no_partner"
+    if partner.get("in_chat"):
+        return False, "partner_busy"
+    if is_banned(requester) or is_banned(partner):
+        return False, "banned"
+    if reported_either:
+        return False, "reported"
+    if pending:
+        return False, "pending"
+    if cooldown:
+        return False, "cooldown"
+    return True, "ok"

@@ -14,8 +14,10 @@ from datetime import datetime, timedelta, timezone
 
 from logic import (
     QUEUE_TTL_SECONDS,
+    VIP_AGING_SECONDS,
     adult_allowed,
     age_is_adult,
+    normalize_vip_filters,
     parse_subscription,
     subscription_is_active,
 )
@@ -37,11 +39,24 @@ PAYLOAD_USER = {
     'ban': 0,
     'captcha': 0,
     'refId': '',
-    'active': 0
+    'active': 0,
+    # VIP partner filters: JSON copy for the UI plus flat fields the
+    # matchmaking Lua reads from the userdata hash.
+    'vip_filters': '{}',
+    'vip_age_min': 0,
+    'vip_age_max': 0,
+    'vip_country': ''
 }
 MATCHMAKING_SCRIPT = """
 -- Queues are sorted sets (queue2:{sex}:{want}) scored by queue timestamp,
 -- so stale entries can be pruned and the longest-waiting partner is first.
+-- VIP waiters sit in a parallel tier queue (queue2:{sex}:{want}:vip) and
+-- are picked before normal waiters, except that a normal waiter aged at
+-- least `aging` seconds goes first, so free users are never starved.
+-- VIP age/country filters are checked both ways: the searcher's filters
+-- against the candidate, and a VIP candidate's filters (flat fields on
+-- their userdata hash) against the searcher. Filtered-out waiters stay
+-- queued and never block the people behind them.
 local queue_key = KEYS[1]
 local is_premium = (KEYS[2] == 1)
 local user_id = ARGV[1]
@@ -49,11 +64,19 @@ local from_sex = ARGV[2]
 local to_sex = ARGV[3]
 local now = tonumber(ARGV[4])
 local ttl = tonumber(ARGV[5])
+local is_vip = (ARGV[6] == "1")
+local aging = tonumber(ARGV[7])
+local f_age_min = tonumber(ARGV[8]) or 0
+local f_age_max = tonumber(ARGV[9]) or 0
+local f_country = ARGV[10] or ""
+local my_age = tonumber(ARGV[11]) or 0
+local my_country = ARGV[12] or ""
 local stale_before = now - ttl
 
 -- The searcher must not be queued anywhere (prevents self-match).
 for _, want in ipairs({"A", "M", "F"}) do
     redis.call("ZREM", "queue2:"..from_sex..":"..want, user_id)
+    redis.call("ZREM", "queue2:"..from_sex..":"..want..":vip", user_id)
 end
 
 local candidates = {}
@@ -72,30 +95,78 @@ else
     candidates = {"queue2:"..to_sex..":"..from_sex, "queue2:"..to_sex..":A"}
 end
 
-local partner_id = false
-for _, key in ipairs(candidates) do
-    redis.call("ZREMRANGEBYSCORE", key, "-inf", stale_before)
-    local popped = redis.call("ZPOPMIN", key, 1)
-    if popped[1] then
-        if popped[1] ~= user_id then
-            partner_id = popped[1]
-            break
+local function passes(candidate_id, tier)
+    if f_age_min > 0 then
+        local age = tonumber(redis.call("HGET", "userdata:"..candidate_id, "age"))
+        if not age or age < f_age_min or age > f_age_max then return false end
+    end
+    if f_country ~= "" then
+        if redis.call("HGET", "userdata:"..candidate_id, "country") ~= f_country then
+            return false
         end
-        -- Stale self-entry: drop it and keep looking in this queue.
-        popped = redis.call("ZPOPMIN", key, 1)
-        if popped[1] and popped[1] ~= user_id then
-            partner_id = popped[1]
-            break
+    end
+    if tier == "vip" then
+        local c_min = tonumber(redis.call("HGET", "userdata:"..candidate_id, "vip_age_min")) or 0
+        local c_max = tonumber(redis.call("HGET", "userdata:"..candidate_id, "vip_age_max")) or 0
+        local c_country = redis.call("HGET", "userdata:"..candidate_id, "vip_country") or ""
+        if c_min > 0 and (my_age < c_min or my_age > c_max) then return false end
+        if c_country ~= "" and c_country ~= my_country then return false end
+    end
+    return true
+end
+
+-- Oldest filter-passing head of each candidate queue/tier.
+local heads = {}
+for _, base in ipairs(candidates) do
+    for _, tier in ipairs({"vip", "normal"}) do
+        local key = base
+        if tier == "vip" then key = base..":vip" end
+        redis.call("ZREMRANGEBYSCORE", key, "-inf", stale_before)
+        local entries = redis.call("ZRANGE", key, 0, 199, "WITHSCORES")
+        for i = 1, #entries, 2 do
+            local candidate_id = entries[i]
+            if candidate_id ~= user_id and passes(candidate_id, tier) then
+                table.insert(heads, {
+                    id = candidate_id,
+                    score = tonumber(entries[i + 1]),
+                    tier = tier,
+                    key = key,
+                })
+                break
+            end
         end
     end
 end
 
-if partner_id then
-    redis.call("HSET", "userdata:"..user_id, "in_chat", partner_id)
-    redis.call("HSET", "userdata:"..partner_id, "in_chat", user_id)
-    return {"MATCH", partner_id}
+local function oldest(list)
+    local best = false
+    for _, head in ipairs(list) do
+        if not best or head.score < best.score then best = head end
+    end
+    return best
+end
+
+local aged, vip_heads, normal_heads = {}, {}, {}
+for _, head in ipairs(heads) do
+    if head.tier == "vip" then
+        table.insert(vip_heads, head)
+    elseif now - head.score >= aging then
+        table.insert(aged, head)
+    else
+        table.insert(normal_heads, head)
+    end
+end
+
+local chosen = oldest(aged) or oldest(vip_heads) or oldest(normal_heads)
+if chosen then
+    redis.call("ZREM", chosen.key, chosen.id)
+    redis.call("HSET", "userdata:"..user_id, "in_chat", chosen.id)
+    redis.call("HSET", "userdata:"..chosen.id, "in_chat", user_id)
+    return {"MATCH", chosen.id}
 else
-    redis.call("ZADD", queue_key, now, user_id)
+    local own_key = queue_key
+    if is_vip then own_key = queue_key..":vip" end
+    redis.call("ZADD", own_key, now, user_id)
     return {"WAITING", false}
 end
 """
@@ -343,6 +414,14 @@ class Database:
             "created_at": datetime.now(timezone.utc),
         })
 
+    async def has_reported(self, reporter_id: int, target_id: int) -> bool:
+        """True when reporter has ever reported target (reconnect block)."""
+        if self.db is None:
+            return False
+        found = await self.db.reports.find_one(
+            {"user_id": reporter_id, "target_id": target_id}, {"_id": 1})
+        return found is not None
+
     async def get_reports(self, limit: int = 10):
         if self.db is not None:
             cursor = self.db.reports.find().sort("_id", -1).limit(limit)
@@ -540,12 +619,26 @@ class Storage:
             await pipe.execute()
             return True
     
-    async def search_partner(self, queue_key: str, user_id: int, sex: str, to_sex: str, premium: bool = False):
+    async def search_partner(self, queue_key: str, user_id: int, sex: str,
+                             to_sex: str, premium: bool = False,
+                             vip: bool = False, filters=None,
+                             age=None, country=None):
         if self.matchmaking_sha is None:
             self.matchmaking_sha = await self.client.script_load(MATCHMAKING_SCRIPT)
 
+        # Filters only ever apply for VIP searchers; everyone else
+        # searches unfiltered (but a VIP waiter's filters still apply
+        # to them, enforced inside the Lua).
+        f = normalize_vip_filters(filters) if vip else {
+            "age_min": 0, "age_max": 0, "country": ""}
+        try:
+            my_age = int(age)
+        except (TypeError, ValueError):
+            my_age = 0
         args = (2, queue_key, int(premium), user_id, sex, to_sex,
-                time.time(), QUEUE_TTL_SECONDS)
+                time.time(), QUEUE_TTL_SECONDS, int(bool(vip)),
+                VIP_AGING_SECONDS, f["age_min"], f["age_max"], f["country"],
+                my_age, country or "")
         try:
             result = await self.client.evalsha(self.matchmaking_sha, *args)
         except Exception:
@@ -557,17 +650,20 @@ class Storage:
     async def queue_queued_at(self, user_id: int, sex: str):
         """Timestamp of the user's current queue entry, or None."""
         for want in ("A", "M", "F"):
-            score = await self.client.zscore(f"queue2:{sex}:{want}", user_id)
-            if score is not None:
-                return float(score)
+            for suffix in ("", ":vip"):
+                score = await self.client.zscore(
+                    f"queue2:{sex}:{want}{suffix}", user_id)
+                if score is not None:
+                    return float(score)
         return None
 
     async def leave_queue(self, user_id: int, sex: str):
-        """Remove user from all possible matchmaking queues (new sorted-set
-        queues and the legacy set queues, for a safe rollout)."""
+        """Remove user from all possible matchmaking queues (sorted-set
+        queues, VIP tier queues, and the legacy set queues)."""
         async with self.client.pipeline() as pipe:
             for want in ("A", "M", "F"):
                 pipe.zrem(f"queue2:{sex}:{want}", user_id)
+                pipe.zrem(f"queue2:{sex}:{want}:vip", user_id)
                 pipe.srem(f"queue:{sex}:{want}", user_id)
             await pipe.execute()
 

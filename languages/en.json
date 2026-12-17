@@ -121,7 +121,9 @@
         "promocode": "🎟️ Use a promo code for premium packages",
         "premium": "💎 Buy/Manage Premium",
         "paysupport": "🆘 To receive support",
-        "about": "❓ Help, rules and terms of the bot"
+        "about": "❓ Help, rules and terms of the bot",
+        "reconnect": "🔁 Reconnect with your last partner (VIP)",
+        "vipfilters": "🎯 VIP age & country filters"
     },
     "promocode": {
         "text_input": "🎟️ **Promo Code**\n\n__Enter your promo code__",
@@ -133,8 +135,8 @@
         "cancelled": "❌ Promo code entry cancelled."
     },
     "subscription": {
-        "info": "🔥 **Premium Plan Benefits**\n\nUnlock the full experience with our Premium Plan! Here's what you get:\n\n1. 👩‍❤️‍💋‍👨 **Gender Based Matching:** Choose if you want to match with guys or girls — it's up to you!\n2. ❌ **Ad-Free Experience:** Enjoy uninterrupted conversations without any ads.\n3. 📸 **Send Photos, GIFs and Videos:** Premium users can share rich media to make chats more expressive and fun.\n4. **🚀 Priority Matching Channel:** X10 matching efficiency\n5. 🌐 **Translate Messages:** Translate your partner's messages.\n6. 🧩 **No Captcha:** Start chatting instantly without any verifications.\n\n__No refunds will be issued.__\n**Select the duration to buy.** __The longer the duration, the bigger the discount!__👇",
-        "info_vip": "👑 **VIP Plan Benefits**\n\nUnlock the ULTIMATE experience with our VIP Plan! Includes all Premium features plus:\n\n1. 🌟 **Maximum Visibility:** Your profile appears first in search results.\n2. 🚀 **Priority Matching:** Find matches faster than anyone else.\n3. ✨ **Exclusive Status:** Get a unique VIP badge on your profile.\n4. 🔥 **Access to Hot Girls (18+):** Unlock the exclusive adult section!\n\n__No refunds will be issued.__\n**Select the duration to buy.** __The longer the duration, the bigger the discount!__👇",
+        "info": "🔥 **Premium Plan Benefits**\n\n1. 👩‍❤️‍💋‍👨 **Find by Gender:** Choose to match with girls or guys.\n2. 📸 **Send Photos, GIFs, Videos and Stickers** in chat.\n3. 🧩 **No Captcha:** Start chatting instantly.\n4. 👁️ **See Partner Gender** on every match.\n\n__No refunds will be issued.__\n**Select the duration to buy.** __The longer the duration, the bigger the discount!__👇",
+        "info_vip": "👑 **VIP Plan Benefits**\n\nIncludes everything in Premium, plus:\n\n1. 🚀 **Priority Matching:** You are matched ahead of free and Premium users.\n2. 🎯 **Age & Country Filters:** Only match partners in your chosen age range and country (set them with the VIP Filters button below).\n3. 👑 **VIP Badge:** Your partner sees you are VIP.\n4. 🔎 **Partner Info:** See your partner's gender, age and country on every match.\n5. 🔁 **Reconnect:** Ask to chat again with your last partner using /reconnect.\n6. 🔥 **Hot Girls (18+):** Access the exclusive adult section and VIP club.\n\n__No refunds will be issued.__\n**Select the duration to buy.** __The longer the duration, the bigger the discount!__👇",
         "btn_buy": "💳 Buy Premium",
         "btn_buy_vip": "💳 Buy VIP",
         "packages": "📦 **Select a package:**",
@@ -207,5 +209,35 @@
         "error": "❌ **Oops, something went wrong!**\n\n🔄 Please try again later.",
         "timeout": "⏰ **Feedback timed out!**\n\nYou didn't respond in time.\n💡 Type `/feedback` to start again."
     },
-    "about_rules": "📜 **Rules**\n• Be respectful — no harassment, spam or scams.\n• Do not share personal information without consent.\n• 18+ features are for adults only.\n• Report abuse with /report. Terms: https://telegra.ph/Terms-and-Conditions--Flirty-12-31"
+    "about_rules": "📜 **Rules**\n• Be respectful — no harassment, spam or scams.\n• Do not share personal information without consent.\n• 18+ features are for adults only.\n• Report abuse with /report. Terms: https://telegra.ph/Terms-and-Conditions--Flirty-12-31",
+    "vip": {
+        "btn_filters": "👑 VIP Filters",
+        "filters_title": "🎯 **VIP Partner Filters**\n\n🔹 **Age:** {age}\n🔹 **Country:** {country}\n\nFilters apply to every search while you are VIP. If nobody matches, we will offer to search without filters instead of leaving you waiting.",
+        "filters_any_age": "Any age",
+        "filters_any_country": "🌍 Any country",
+        "filters_choose_age": "🎯 **Choose partner age range:**",
+        "filters_choose_country": "🎯 **Choose partner country:**",
+        "filters_saved": "✅ Filters saved",
+        "btn_filter_age": "🎂 Age Range",
+        "btn_filter_country": "🌍 Country",
+        "btn_filter_clear": "🧹 Clear Filters",
+        "btn_no_filter_fallback": "🎲 Search Without Filters",
+        "partner_info": "🔎 __Partner:__ {gender} · Age {age} · {country}",
+        "unknown": "—",
+        "reconnect_offer": "👑 **VIP:** Want to chat with this partner again?",
+        "btn_reconnect": "🔁 Reconnect",
+        "reconnect_request": "👑 **Your last partner (VIP) wants to chat again.**\n\nAccept to reconnect, or decline. This request expires soon.",
+        "btn_reconnect_accept": "✅ Accept",
+        "btn_reconnect_decline": "❌ Decline",
+        "reconnect_sent": "🔁 **Reconnect request sent.** We will tell you if your partner accepts.",
+        "reconnect_accepted": "✅ **Reconnecting...**",
+        "reconnect_declined": "🔴 **Reconnect was declined or is no longer available.**",
+        "reconnect_declined_self": "❌ **Request declined.**",
+        "reconnect_expired": "⏳ **This reconnect request has expired.**",
+        "reconnect_no_partner": "🔁 No recent partner to reconnect with. Finish a chat first, then use /reconnect.",
+        "reconnect_in_chat": "🔁 You are already in a chat. /stop first, then use /reconnect.",
+        "reconnect_pending": "⏳ A reconnect request is already pending. Please wait for the answer.",
+        "reconnect_cooldown": "⏳ Please wait a few minutes before requesting this partner again.",
+        "reconnect_unavailable": "🔴 **Your last partner is not available to reconnect right now.**"
+    }
 }

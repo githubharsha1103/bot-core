@@ -95,6 +95,11 @@ def _plan_buttons(lang, plan_now, vip):
         buttons.append([InlineKeyboardButton(
             get_message(lang, "subscription.btn_buy_vip" if vip else "subscription.btn_buy"),
             callback_data="vip_buy" if vip else "premium_buy")])
+    if vip:
+        # VIP filters entry point; non-VIP users get the upgrade
+        # prompt from the handler instead of the settings UI.
+        buttons.append([InlineKeyboardButton(
+            get_message(lang, "vip.btn_filters"), callback_data="vip_filters")])
     return buttons
 
 async def _render_plan(client, message, user, vip, edit=False):

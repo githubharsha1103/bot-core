@@ -8,15 +8,22 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from logic import (
+    VIP_AGE_RANGES,
     adult_allowed,
+    choose_candidate,
     compute_new_expiry,
     current_plan,
     is_promo_cancel,
+    normalize_vip_filters,
+    partner_info,
+    partner_matches_filters,
     promo_was_applied,
     queue_entry_is_stale,
+    reconnect_eligibility,
     report_target,
     subscription_is_active,
     validate_subscription_payment,
+    vip_filters_active,
 )
 
 NOW = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
@@ -167,3 +174,111 @@ class LanguageKeyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VipFilterTests(unittest.TestCase):
+    def test_normalize_filters(self):
+        self.assertEqual(normalize_vip_filters(None),
+                         {"age_min": 0, "age_max": 0, "country": ""})
+        self.assertEqual(
+            normalize_vip_filters('{"age_min": 18, "age_max": 24, "country": "India"}'),
+            {"age_min": 18, "age_max": 24, "country": "India"})
+        # Unknown range / Earth degrade to "any".
+        self.assertEqual(normalize_vip_filters(
+            {"age_min": 13, "age_max": 17, "country": "Earth"}),
+            {"age_min": 0, "age_max": 0, "country": ""})
+        self.assertFalse(vip_filters_active({}))
+        self.assertTrue(vip_filters_active({"country": "India"}))
+
+    def test_age_ranges_never_target_minors(self):
+        for age_min, age_max in VIP_AGE_RANGES:
+            self.assertTrue(age_min == 0 or age_min >= 18, (age_min, age_max))
+
+    def test_partner_matches_filters(self):
+        f = {"age_min": 18, "age_max": 24, "country": "India"}
+        self.assertTrue(partner_matches_filters({"age": 21, "country": "India"}, f))
+        self.assertFalse(partner_matches_filters({"age": 30, "country": "India"}, f))
+        self.assertFalse(partner_matches_filters({"age": 21, "country": "UK"}, f))
+        # Unknown age/country never satisfies an active filter.
+        self.assertFalse(partner_matches_filters({"country": "India"}, f))
+        self.assertFalse(partner_matches_filters({"age": 21}, f))
+        self.assertTrue(partner_matches_filters({"age": 15}, {}))
+        self.assertTrue(partner_matches_filters(None, {}))
+
+
+class PriorityChoiceTests(unittest.TestCase):
+    def head(self, id_, waited, tier):
+        return {"id": id_, "score": 1000 - waited, "tier": tier}
+
+    def test_vip_jumps_fresh_normal_waiters(self):
+        heads = [self.head(1, 80, "normal"), self.head(2, 5, "vip")]
+        self.assertEqual(choose_candidate(heads, now=1000)["id"], 2)
+
+    def test_aged_normal_waiter_goes_first(self):
+        heads = [self.head(1, 91, "normal"), self.head(2, 5, "vip")]
+        self.assertEqual(choose_candidate(heads, now=1000)["id"], 1)
+
+    def test_oldest_within_tier_and_empty(self):
+        heads = [self.head(1, 10, "vip"), self.head(2, 50, "vip")]
+        self.assertEqual(choose_candidate(heads, now=1000)["id"], 2)
+        heads = [self.head(1, 10, "normal"), self.head(2, 50, "normal")]
+        self.assertEqual(choose_candidate(heads, now=1000)["id"], 2)
+        self.assertIsNone(choose_candidate([], now=1000))
+
+
+class PartnerInfoTests(unittest.TestCase):
+    def test_adult_info_shown(self):
+        self.assertEqual(partner_info({"sex": "F", "age": 23, "country": "India"}),
+                         {"gender": "F", "age": 23, "country": "India"})
+
+    def test_minor_age_never_disclosed(self):
+        info = partner_info({"sex": "M", "age": 16, "country": "India"})
+        self.assertIsNone(info["age"])
+        self.assertEqual(partner_info({}),
+                         {"gender": None, "age": None, "country": None})
+        self.assertIsNone(partner_info({"country": "Earth"})["country"])
+
+
+class ReconnectEligibilityTests(unittest.TestCase):
+    def vip_user(self, **extra):
+        user = {"subscription": sub("vip", 5), "in_chat": 0, "ban": {"active": False}}
+        user.update(extra)
+        return user
+
+    def test_happy_path(self):
+        ok, _ = reconnect_eligibility(self.vip_user(), {"in_chat": 0})
+        self.assertTrue(ok)
+
+    def test_blocks(self):
+        partner = {"in_chat": 0}
+        cases = [
+            ({"subscription": sub("premium", 5)}, partner, {}, "not_vip"),
+            (self.vip_user(in_chat=9), partner, {}, "in_chat"),
+            (self.vip_user(), None, {}, "no_partner"),
+            (self.vip_user(), {"in_chat": 9}, {}, "partner_busy"),
+            (self.vip_user(), {"in_chat": 0, "ban": {"active": True}}, {}, "banned"),
+            (self.vip_user(), partner, {"reported_either": True}, "reported"),
+            (self.vip_user(), partner, {"pending": True}, "pending"),
+            (self.vip_user(), partner, {"cooldown": True}, "cooldown"),
+        ]
+        for requester, partner_arg, kwargs, reason in cases:
+            ok, got = reconnect_eligibility(requester, partner_arg, **kwargs)
+            self.assertFalse(ok, reason)
+            self.assertEqual(got, reason)
+
+
+class VipLanguageKeyTests(unittest.TestCase):
+    def test_vip_keys_exist_and_no_dead_claims(self):
+        en = json.loads((ROOT / "languages" / "en.json").read_text(encoding="utf-8"))
+        for key in ("btn_filters", "filters_title", "btn_no_filter_fallback",
+                    "partner_info", "reconnect_offer", "reconnect_request",
+                    "reconnect_sent", "reconnect_unavailable"):
+            self.assertIn(key, en["vip"], f"vip.{key}")
+        self.assertIn("reconnect", en["commands"])
+        info_vip = en["subscription"]["info_vip"]
+        self.assertNotIn("Maximum Visibility", info_vip)
+        for claim in ("Priority Matching", "Age & Country Filters",
+                      "VIP Badge", "Partner Info", "Reconnect"):
+            self.assertIn(claim, info_vip)
+        self.assertNotIn("X10", en["subscription"]["info"])
+        self.assertNotIn("Translate", en["subscription"]["info"])

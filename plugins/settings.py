@@ -37,7 +37,8 @@ def settings_markup(lang: str, allowforward: int, hidecontent: int):
         [InlineKeyboardButton(get_message(lang, f"settings.buttons.forward.{int(not allowforward)}"), callback_data="forward")],
         [InlineKeyboardButton(get_message(lang, f"settings.buttons.hidecontent.{int(not hidecontent)}"), callback_data="hidecontent")],
         [InlineKeyboardButton(settings_message(lang, "settings.buttons.gender.labelbtn"), callback_data="gender")],
-        [InlineKeyboardButton(get_message(lang, "settings.buttons.lang.labelbtn"), callback_data="lang")]
+        [InlineKeyboardButton(get_message(lang, "settings.buttons.lang.labelbtn"), callback_data="lang")],
+        [InlineKeyboardButton(settings_message(lang, "vip.btn_filters"), callback_data="vip_filters")]
     ])
 
 def settings_text(lang: str, allowforward: int, hidecontent: int, sex: str):
