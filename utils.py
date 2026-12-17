@@ -274,6 +274,9 @@ class Database:
             try:
                 await self.db[collection].create_index(keys, **kwargs)
             except Exception as e:
+                if getattr(e, "code", None) == 85:
+                    # Index already exists under another name; nothing to do.
+                    continue
                 logging.error(f"Failed to create index on {collection}: {e}")
 
     # PAYMENT LEDGER (idempotency + support/refund history)
