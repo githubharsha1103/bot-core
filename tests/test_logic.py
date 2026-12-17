@@ -160,9 +160,10 @@ class LanguageKeyTests(unittest.TestCase):
     def test_english_menu_and_new_keys_exist(self):
         en = json.loads((ROOT / "languages" / "en.json").read_text(encoding="utf-8"))
         flat = [btn for row in en["startbtn"] for btn in row]
-        self.assertTrue(any("💎" in b for b in flat))
-        self.assertTrue(any("👑 VIP" in b for b in flat))
-        self.assertTrue(any("❓" in b for b in flat))
+        # Owner's menu: Find Partner, Find Girl/Guy, Hot Girls only.
+        self.assertEqual(len(en["startbtn"]), 3)
+        self.assertFalse(any("💎" in b for b in flat))
+        self.assertIn("start", en["commands"])
         for section, key in (
                 ("chat", "still_waiting"), ("chat", "link_no_partner"),
                 ("promocode", "cancelled"), ("subscription", "btn_extend"),

@@ -53,6 +53,9 @@ MATCHMAKING_SCRIPT = """
 -- VIP waiters sit in a parallel tier queue (queue2:{sex}:{want}:vip) and
 -- are picked before normal waiters, except that a normal waiter aged at
 -- least `aging` seconds goes first, so free users are never starved.
+-- Paid waiters (Premium tier queue :premium, VIP tier :vip) never time
+-- out: only free (normal) queue entries are pruned as stale, so a paid
+-- user searching with filters stays matchable until they cancel.
 -- VIP age/country filters are checked both ways: the searcher's filters
 -- against the candidate, and a VIP candidate's filters (flat fields on
 -- their userdata hash) against the searcher. Filtered-out waiters stay
@@ -71,12 +74,14 @@ local f_age_max = tonumber(ARGV[9]) or 0
 local f_country = ARGV[10] or ""
 local my_age = tonumber(ARGV[11]) or 0
 local my_country = ARGV[12] or ""
+local is_paid = (ARGV[13] == "1")
 local stale_before = now - ttl
 
 -- The searcher must not be queued anywhere (prevents self-match).
 for _, want in ipairs({"A", "M", "F"}) do
     redis.call("ZREM", "queue2:"..from_sex..":"..want, user_id)
     redis.call("ZREM", "queue2:"..from_sex..":"..want..":vip", user_id)
+    redis.call("ZREM", "queue2:"..from_sex..":"..want..":premium", user_id)
 end
 
 local candidates = {}
@@ -118,10 +123,12 @@ end
 -- Oldest filter-passing head of each candidate queue/tier.
 local heads = {}
 for _, base in ipairs(candidates) do
-    for _, tier in ipairs({"vip", "normal"}) do
+    for _, tier in ipairs({"vip", "premium", "normal"}) do
         local key = base
-        if tier == "vip" then key = base..":vip" end
-        redis.call("ZREMRANGEBYSCORE", key, "-inf", stale_before)
+        if tier ~= "normal" then key = base..":"..tier end
+        if tier == "normal" then
+            redis.call("ZREMRANGEBYSCORE", key, "-inf", stale_before)
+        end
         local entries = redis.call("ZRANGE", key, 0, 199, "WITHSCORES")
         for i = 1, #entries, 2 do
             local candidate_id = entries[i]
@@ -165,7 +172,8 @@ if chosen then
     return {"MATCH", chosen.id}
 else
     local own_key = queue_key
-    if is_vip then own_key = queue_key..":vip" end
+    if is_vip then own_key = queue_key..":vip"
+    elseif is_paid then own_key = queue_key..":premium" end
     redis.call("ZADD", own_key, now, user_id)
     return {"WAITING", false}
 end
@@ -622,7 +630,7 @@ class Storage:
     async def search_partner(self, queue_key: str, user_id: int, sex: str,
                              to_sex: str, premium: bool = False,
                              vip: bool = False, filters=None,
-                             age=None, country=None):
+                             age=None, country=None, paid: bool = False):
         if self.matchmaking_sha is None:
             self.matchmaking_sha = await self.client.script_load(MATCHMAKING_SCRIPT)
 
@@ -638,7 +646,7 @@ class Storage:
         args = (2, queue_key, int(premium), user_id, sex, to_sex,
                 time.time(), QUEUE_TTL_SECONDS, int(bool(vip)),
                 VIP_AGING_SECONDS, f["age_min"], f["age_max"], f["country"],
-                my_age, country or "")
+                my_age, country or "", int(bool(paid or vip)))
         try:
             result = await self.client.evalsha(self.matchmaking_sha, *args)
         except Exception:
@@ -650,7 +658,7 @@ class Storage:
     async def queue_queued_at(self, user_id: int, sex: str):
         """Timestamp of the user's current queue entry, or None."""
         for want in ("A", "M", "F"):
-            for suffix in ("", ":vip"):
+            for suffix in ("", ":vip", ":premium"):
                 score = await self.client.zscore(
                     f"queue2:{sex}:{want}{suffix}", user_id)
                 if score is not None:
@@ -664,6 +672,7 @@ class Storage:
             for want in ("A", "M", "F"):
                 pipe.zrem(f"queue2:{sex}:{want}", user_id)
                 pipe.zrem(f"queue2:{sex}:{want}:vip", user_id)
+                pipe.zrem(f"queue2:{sex}:{want}:premium", user_id)
                 pipe.srem(f"queue:{sex}:{want}", user_id)
             await pipe.execute()
 

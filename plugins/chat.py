@@ -110,7 +110,8 @@ async def matchmaking(user_id, userdata, to_sex: str, client: Client,
     result = await storage.search_partner(
         QUEUE_KEY, user_id, from_sex, to_sex, int(premium),
         vip=is_vip, filters=filters,
-        age=userdata.get("age"), country=userdata.get("country"))
+        age=userdata.get("age"), country=userdata.get("country"),
+        paid=subscription_is_active(userdata.get("subscription")))
     if not result:
         return None
     status_user = subscription_is_active(userdata.get('subscription'))
