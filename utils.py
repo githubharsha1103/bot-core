@@ -1068,11 +1068,9 @@ async def build_main_keyboard(lang: str) -> ReplyKeyboardMarkup:
             new_row = [btn for btn in row if not str(btn).startswith("🔥")]
             if new_row:
                 filtered_rows.append(new_row)
-    # Monetisation/help entry points must not be command-only. Language
-    # files without the row get the English labels (handlers match on
-    # the leading emoji, so they work in every language).
-    if not any("💎" in str(btn) for row in filtered_rows for btn in row):
-        filtered_rows.append(["💎 Premium", "👑 VIP", "❓ Help"])
+    # Main menu stays as the owner wants it: Find Partner, Find Girl/Guy,
+    # Hot Girls. Premium/VIP/Help remain available via /premium, /vip and
+    # /about commands.
     return ReplyKeyboardMarkup(filtered_rows, resize_keyboard=True)
 
 import sys
