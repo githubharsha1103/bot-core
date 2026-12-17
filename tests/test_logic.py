@@ -8,7 +8,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from logic import (
+    DEAD_CHAT_SECONDS,
     VIP_AGE_RANGES,
+    chat_pair_key,
+    dead_chat_action,
     adult_allowed,
     choose_candidate,
     compute_new_expiry,
@@ -283,3 +286,54 @@ class VipLanguageKeyTests(unittest.TestCase):
             self.assertIn(claim, info_vip)
         self.assertNotIn("X10", en["subscription"]["info"])
         self.assertNotIn("Translate", en["subscription"]["info"])
+
+
+class DeadChatTests(unittest.TestCase):
+    T = 1_700_000_000.0
+
+    def test_threshold_is_30_minutes(self):
+        self.assertEqual(DEAD_CHAT_SECONDS, 1800)
+
+    def test_pair_key_order_independent(self):
+        self.assertEqual(chat_pair_key(222, 111), "111:222")
+        self.assertEqual(chat_pair_key(111, 222), "111:222")
+
+    def test_active_chat_left_alone(self):
+        self.assertIsNone(dead_chat_action(
+            self.T, self.T + 1700, self.T + 1600, self.T + 1700,
+            self.T + 1799))
+
+    def test_inactivity_both_messaged(self):
+        self.assertEqual(dead_chat_action(
+            self.T, self.T + 600, self.T + 500, self.T + 600,
+            self.T + 600 + 1800), "inactivity")
+
+    def test_inactivity_neither_messaged_no_requeue(self):
+        self.assertEqual(dead_chat_action(
+            self.T, self.T, 0, 0, self.T + 1800), "inactivity")
+
+    def test_silent_partner_requeues_active_side(self):
+        # B messaged recently, A never did, 30 min since match.
+        self.assertEqual(dead_chat_action(
+            self.T, self.T + 1750, 0, self.T + 1750,
+            self.T + 1800), "requeue_b")
+        self.assertEqual(dead_chat_action(
+            self.T, self.T + 1750, self.T + 1750, 0,
+            self.T + 1800), "requeue_a")
+
+    def test_both_long_silent_is_inactivity_not_requeue(self):
+        # A never messaged; B messaged once at the start then went
+        # silent too: no dead-loop requeue.
+        self.assertEqual(dead_chat_action(
+            self.T, self.T + 60, 0, self.T + 60,
+            self.T + 60 + 1800), "inactivity")
+
+    def test_missing_data_never_kills(self):
+        self.assertIsNone(dead_chat_action(None, None, 0, 0, self.T))
+        self.assertIsNone(dead_chat_action(0, 0, 0, 0, self.T + 99999))
+        self.assertIsNone(dead_chat_action("x", "y", 0, 0, self.T))
+
+    def test_dead_chat_strings_exist(self):
+        en = json.loads((ROOT / "languages" / "en.json").read_text(encoding="utf-8"))
+        self.assertIn("inactivity_ended", en["chat"])
+        self.assertIn("partner_away_requeue", en["chat"])

@@ -179,6 +179,7 @@ async def ban(client: Client, message: Message):
     if user_chat:
         user_data_in_chat = await storage.get_user(user_chat)
         await asyncio.gather(
+            storage.clear_chat_activity(user, user_chat),
             storage.set_user(user_chat, {"status": "standby", "in_chat": 0}),
             storage.set_user(user, {"status": "standby", "in_chat": 0})
         )

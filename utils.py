@@ -16,6 +16,7 @@ from logic import (
     QUEUE_TTL_SECONDS,
     VIP_AGING_SECONDS,
     adult_allowed,
+    chat_pair_key,
     age_is_adult,
     normalize_vip_filters,
     parse_subscription,
@@ -675,6 +676,73 @@ class Storage:
                 pipe.zrem(f"queue2:{sex}:{want}:premium", user_id)
                 pipe.srem(f"queue:{sex}:{want}", user_id)
             await pipe.execute()
+
+    # --- Dead-chat activity tracking ---------------------------------
+    # Sorted set "chat_activity" (member = canonical pair key) scored by
+    # the moment the chat becomes sweepable: matched_at while either
+    # side has never messaged, else last activity. Per-pair hash
+    # "chat_activity:{pair}" holds matched_at/last_at/last_a/last_b.
+    async def start_chat_activity(self, user_a: int, user_b: int, now=None):
+        now = time.time() if now is None else float(now)
+        pair = chat_pair_key(user_a, user_b)
+        async with self.client.pipeline() as pipe:
+            pipe.delete(f"chat_activity:{pair}")
+            pipe.hset(f"chat_activity:{pair}", mapping={
+                "matched_at": now, "last_at": now,
+                "last_a": 0, "last_b": 0})
+            pipe.zadd("chat_activity", {pair: now})
+            await pipe.execute()
+
+    async def touch_chat_activity(self, sender_id: int, partner_id: int,
+                                  now=None):
+        """Record a relayed message. A missing record (chat started
+        before this feature deployed) is seeded as starting now, so
+        pre-existing chats are never killed on the first sweep."""
+        now = time.time() if now is None else float(now)
+        pair = chat_pair_key(sender_id, partner_id)
+        a_id = int(pair.split(":")[0])
+        field = "last_a" if int(sender_id) == a_id else "last_b"
+        data = await self.client.hgetall(f"chat_activity:{pair}")
+        if not data:
+            await self.start_chat_activity(sender_id, partner_id, now)
+            data = {"matched_at": now, "last_a": 0, "last_b": 0}
+        data[field] = now
+        try:
+            matched_at = float(data.get("matched_at") or now)
+            last_a = float(data.get("last_a") or 0)
+            last_b = float(data.get("last_b") or 0)
+        except (TypeError, ValueError):
+            matched_at, last_a, last_b = now, 0, 0
+        score = now if (last_a > 0 and last_b > 0) else matched_at
+        async with self.client.pipeline() as pipe:
+            pipe.hset(f"chat_activity:{pair}", mapping={
+                "matched_at": matched_at, "last_at": now,
+                "last_a": last_a, "last_b": last_b})
+            pipe.zadd("chat_activity", {pair: score})
+            await pipe.execute()
+
+    async def clear_chat_activity(self, user_a: int, user_b: int):
+        pair = chat_pair_key(user_a, user_b)
+        async with self.client.pipeline() as pipe:
+            pipe.zrem("chat_activity", pair)
+            pipe.delete(f"chat_activity:{pair}")
+            await pipe.execute()
+
+    async def due_chat_activity(self, cutoff: float, limit: int = 100):
+        """Pair keys whose sweepable moment is at/before cutoff."""
+        return await self.client.zrangebyscore(
+            "chat_activity", "-inf", cutoff, start=0, num=limit)
+
+    async def get_chat_activity(self, pair: str):
+        return await self.client.hgetall(f"chat_activity:{pair}")
+
+    async def claim_chat_activity(self, pair: str) -> bool:
+        """Atomically remove a pair from the sweep set; False means
+        someone else (stop/next/sweeper) already handled it."""
+        return bool(await self.client.zrem("chat_activity", pair))
+
+    async def restore_chat_activity(self, pair: str, score: float):
+        await self.client.zadd("chat_activity", {pair: score})
 
     async def status_subscription(self, user_id: int):
         user = await self.get_user(user_id)

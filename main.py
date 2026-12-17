@@ -53,6 +53,7 @@ async def main():
     await bot.start()
     asyncio.create_task(tasks.check_subscriptions(bot))
     asyncio.create_task(tasks.flush_feedback())
+    asyncio.create_task(tasks.check_dead_chats(bot))
 
     await idle()
 

@@ -20,6 +20,11 @@ VIP_AGING_SECONDS = 90
 # partner cannot be re-requested inside the cooldown (anti-spam).
 RECONNECT_TTL_SECONDS = 120
 RECONNECT_COOLDOWN_SECONDS = 600
+# Dead-chat detection (owner decision): minimum 30 minutes. A chat with
+# no activity from either side for this long ends for both; a partner
+# who never sent a single message in this long is treated as away and
+# the active side is re-queued instead of stranded.
+DEAD_CHAT_SECONDS = 1800
 # VIP age-filter choices. Ranges deliberately start at 18: the filter
 # must never be usable to target minors. (0, 0) means "any age".
 VIP_AGE_RANGES = ((0, 0), (18, 24), (25, 34), (35, 44), (45, 80))
@@ -395,3 +400,55 @@ def reconnect_eligibility(requester, partner, reported_either=False,
     if cooldown:
         return False, "cooldown"
     return True, "ok"
+
+
+def chat_pair_key(user_a, user_b):
+    """Canonical member name for a chat pair (order-independent)."""
+    a, b = sorted((int(user_a), int(user_b)))
+    return f"{a}:{b}"
+
+
+def dead_chat_action(matched_at, last_activity_at, a_last_message_at,
+                     b_last_message_at, now,
+                     threshold=DEAD_CHAT_SECONDS):
+    """Decide what the dead-chat sweeper should do with one chat.
+
+    Returns None (leave it), "inactivity" (end for both, no requeue),
+    or "requeue_a" / "requeue_b" (that side was active while the other
+    never sent a single message; end the chat and re-queue the active
+    side). Missing timestamps (pre-existing chats at deploy) never
+    trigger an ending: the caller seeds them as "now" first.
+    """
+    try:
+        matched_at = float(matched_at)
+        last_activity_at = float(last_activity_at)
+        now = float(now)
+    except (TypeError, ValueError):
+        return None
+    if matched_at <= 0 or last_activity_at <= 0:
+        return None
+
+    def _ts(value):
+        try:
+            return float(value) if value else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    a_last = _ts(a_last_message_at)
+    b_last = _ts(b_last_message_at)
+
+    # Case 1: one side never messaged in `threshold` since the match,
+    # while the other side is still around (messaged within the
+    # window). If the "active" side has also been silent for the full
+    # window this is plain inactivity, handled below, so dead users
+    # are never re-queued into a loop.
+    if now - matched_at >= threshold:
+        if a_last <= 0 and b_last > 0 and now - b_last < threshold:
+            return "requeue_b"
+        if b_last <= 0 and a_last > 0 and now - a_last < threshold:
+            return "requeue_a"
+
+    # Case 2: no conversation activity from either side.
+    if now - last_activity_at >= threshold:
+        return "inactivity"
+    return None

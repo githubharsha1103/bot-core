@@ -1,11 +1,20 @@
 import asyncio
 import logging
-from utils import storage, database, get_message, GROUP_ID
-from logic import subscription_expiry, subscription_is_active
+import time
+from utils import storage, database, get_message, GROUP_ID, build_main_keyboard
+from logic import (
+    DEAD_CHAT_SECONDS,
+    dead_chat_action,
+    normalize_vip_filters,
+    partner_info,
+    subscription_expiry,
+    subscription_is_active,
+)
 from datetime import datetime, timezone
 from pyrogram.enums import ChatMemberStatus
 from pyrogram import Client
-from pyrogram.errors import UserNotParticipant, InputUserDeactivated, UserIsBlocked
+from pyrogram.errors import UserNotParticipant, InputUserDeactivated, UserIsBlocked, PeerIdInvalid
+from pyrogram.types import ReplyKeyboardRemove
 
 async def check_subscriptions(client: Client):
     logging.info("Starting subscription check task")

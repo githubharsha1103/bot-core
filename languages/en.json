@@ -103,6 +103,8 @@
         "no_links": "⚠️ **Sending links or usernames is not allowed!**",
         "media_expired": "⚠️ **The media cannot be sent** - Please resend the file.",
         "still_waiting": "⏳ **Still searching...**\n\nNo match yet — we are still looking. You can keep waiting or /stop to cancel.",
+        "inactivity_ended": "💤 **Chat ended due to inactivity.**\n\nNo messages for 30 minutes, so we closed this chat. Tap Find Partner to chat again!",
+        "partner_away_requeue": "😴 **Your partner seems to be away.**\n\nThey never replied, so we ended that chat and put you back in search with the same preferences.\n\n🚀 Waiting for a match...\n\n/stop - Cancel search",
         "btn_random_fallback": "🎲 Try Random Chat",
         "link_no_partner": "🔗 /link works during a chat: start a chat first, then send /link to share your profile with your partner."
     },
