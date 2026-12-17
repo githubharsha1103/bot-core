@@ -92,6 +92,7 @@
         "media_expired": "⚠️ **Media faylni yuborib bo'lmadi** - Iltimos, faylni qayta yuboring."
     },
     "commands": {
+        "start": "🏠 Botni ishga tushirish / asosiy menyu",
         "match": "👤 Tasodifiy foydalanuvchini topish",
         "link": "🔗 Telegram profil havolangizni sherigingizga yuboring",
         "stop": "🛑 Suhbatni tugatish",

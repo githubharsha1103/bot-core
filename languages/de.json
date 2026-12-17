@@ -92,6 +92,7 @@
         "media_expired": "⚠️ **Das Medium kann nicht gesendet werden** - Bitte sende die Datei erneut."
     },
     "commands": {
+        "start": "🏠 Bot starten / Hauptmenü",
         "match": "👤 Einen zufälligen Benutzer finden",
         "link": "🔗 Deinen Telegram-Profil-Link an deinen Partner senden",
         "stop": "🛑 Das Gespräch beenden",

@@ -107,6 +107,7 @@
         "link_no_partner": "🔗 /link works during a chat: start a chat first, then send /link to share your profile with your partner."
     },
     "commands": {
+        "start": "🏠 Start the bot / main menu",
         "match": "👤 Find a random user",
         "link": "🔗 Send your Telegram profile link to your partner",
         "stop": "🛑 End the conversation",
