@@ -252,11 +252,16 @@ class ReconnectEligibilityTests(unittest.TestCase):
     def test_happy_path(self):
         ok, _ = reconnect_eligibility(self.vip_user(), {"in_chat": 0})
         self.assertTrue(ok)
+        # Premium users can reconnect too (owner decision 2026-12-18).
+        premium = {"subscription": sub("premium", 5), "in_chat": 0,
+                   "ban": {"active": False}}
+        ok, _ = reconnect_eligibility(premium, {"in_chat": 0})
+        self.assertTrue(ok)
 
     def test_blocks(self):
         partner = {"in_chat": 0}
         cases = [
-            ({"subscription": sub("premium", 5)}, partner, {}, "not_vip"),
+            ({"subscription": {}}, partner, {}, "not_paid"),
             (self.vip_user(in_chat=9), partner, {}, "in_chat"),
             (self.vip_user(), None, {}, "no_partner"),
             (self.vip_user(), {"in_chat": 9}, {}, "partner_busy"),

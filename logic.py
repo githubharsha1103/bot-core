@@ -375,7 +375,7 @@ def is_banned(user):
 
 def reconnect_eligibility(requester, partner, reported_either=False,
                           cooldown=False, pending=False):
-    """(ok, reason) for a VIP reconnect request to the last partner.
+    """(ok, reason) for a Premium/VIP reconnect request to the last partner.
 
     Consent is handled by the caller (partner searching = direct
     match, partner idle = accept/decline request); this checks the
@@ -383,8 +383,8 @@ def reconnect_eligibility(requester, partner, reported_either=False,
     chat, no ban, no report between them, no spam cooldown/pending.
     """
     if not requester or not subscription_is_active(
-            requester.get("subscription"), required_plan="vip"):
-        return False, "not_vip"
+            requester.get("subscription")):
+        return False, "not_paid"
     if requester.get("in_chat"):
         return False, "in_chat"
     if not partner:

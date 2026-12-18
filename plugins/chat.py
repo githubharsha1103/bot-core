@@ -70,6 +70,9 @@ def _is_vip(user):
     return bool(user) and subscription_is_active(
         user.get("subscription"), required_plan="vip")
 
+def _is_paid(user):
+    return bool(user) and subscription_is_active(user.get("subscription"))
+
 def _match_text(viewer, partner):
     """Match message for one side: VIP badge when the partner is VIP,
     gender for paid viewers, and partner age/country for VIP viewers."""
@@ -456,9 +459,9 @@ async def chatmessage(client: Client, message: Message):
                     try_send(client, user_id, get_message(user.get("lang"), "chat.stopped.you"), reply_markup=user_keyboard),
                     try_send(client, user_chat, get_message(user_chat_lang, "chat.stopped.partner"), reply_markup=partner_keyboard)
                 )
-                # VIPs can ask to reconnect with this partner.
+                # Premium/VIP users can ask to reconnect with this partner.
                 for vip_id, vip_user in ((user_id, user), (user_chat, user_chat_data)):
-                    if _is_vip(vip_user):
+                    if _is_paid(vip_user):
                         await try_send(
                             client, vip_id,
                             get_message(vip_user.get("lang"), "vip.reconnect_offer"),
@@ -611,13 +614,13 @@ async def _start_reconnected_chat(client, requester_id, requester,
 
 async def _request_reconnect(client, user_id, user):
     lang = user.get("lang")
-    if not _is_vip(user):
+    if not _is_paid(user):
         await try_send(
-            client, user_id, get_message(lang, "subscription.upgrade_to_vip"),
+            client, user_id, get_message(lang, "vip.reconnect_paid_only"),
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton(
-                    get_message(lang, "subscription.btn_buy_vip"),
-                    callback_data="vip_buy")]]))
+                    get_message(lang, "subscription.btn_buy"),
+                    callback_data="premium_buy")]]))
         return
     try:
         partner_id = int(user.get("last_partner") or 0)
@@ -638,7 +641,7 @@ async def _request_reconnect(client, user_id, user):
         cooldown=cooldown, pending=pending)
     if not ok:
         key = {
-            "not_vip": "subscription.upgrade_to_vip",
+            "not_paid": "vip.reconnect_paid_only",
             "in_chat": "vip.reconnect_in_chat",
             "no_partner": "vip.reconnect_no_partner",
             "pending": "vip.reconnect_pending",
@@ -723,7 +726,7 @@ async def reconnect_answer(client: Client, call: CallbackQuery):
     requester = await storage.get_user(requester_id)
     if action == "decline" or not requester or not partner \
             or requester.get("in_chat") or partner.get("in_chat") \
-            or not _is_vip(requester):
+            or not _is_paid(requester):
         if requester:
             await try_send(client, requester_id, get_message(
                 requester.get("lang"), "vip.reconnect_declined"))

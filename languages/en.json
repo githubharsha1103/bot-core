@@ -120,7 +120,7 @@
         "premium": "💎 Buy/Manage Premium",
         "paysupport": "🆘 To receive support",
         "about": "❓ Help, rules and terms of the bot",
-        "reconnect": "🔁 Reconnect with your last partner (VIP)",
+        "reconnect": "🔁 Reconnect with your last partner (Premium/VIP)",
         "vipfilters": "🎯 VIP age & country filters",
         "gift": "🎁 Send a gift to your chat partner"
     },
@@ -134,7 +134,7 @@
         "cancelled": "❌ Promo code entry cancelled."
     },
     "subscription": {
-        "info": "🔥 **Premium Plan Benefits**\n\n1. 👩‍❤️‍💋‍👨 **Find by Gender:** Choose to match with girls or guys.\n2. 📸 **Send Photos, GIFs, Videos and Stickers** in chat.\n3. 🧩 **No Captcha:** Start chatting instantly.\n4. 👁️ **See Partner Gender** on every match.\n\n__No refunds will be issued.__\n**Select the duration to buy.** __The longer the duration, the bigger the discount!__👇",
+        "info": "🔥 **Premium Plan Benefits**\n\n1. 👩‍❤️‍💋‍👨 **Find by Gender:** Choose to match with girls or guys.\n2. 📸 **Send Photos, GIFs, Videos and Stickers** in chat.\n3. 🧩 **No Captcha:** Start chatting instantly.\n4. 👁️ **See Partner Gender** on every match.\n5. 🔁 **Reconnect:** Ask to chat again with your last partner using /reconnect.\n\n__No refunds will be issued.__\n**Select the duration to buy.** __The longer the duration, the bigger the discount!__👇",
         "info_vip": "💋 **Flirty VIP**\n\nIncludes everything in Premium, plus:\n\n1. 🚀 **Priority Matching:** You are matched ahead of free and Premium users.\n2. 🎯 **Age & Country Filters:** Only match partners in your chosen age range and country (set them with the VIP Filters button below).\n3. 👑 **VIP Badge:** Your partner sees you are VIP.\n4. 🔎 **Partner Info:** See your partner's gender, age and country on every match.\n5. 🔁 **Reconnect:** Ask to chat again with your last partner using /reconnect.\n6. 🎁 **Gifts:** Send gifts in chat with /gift and build your gift badge.\n\n__No refunds will be issued.__\n**Select the duration to buy.** __The longer the duration, the bigger the discount!__👇",
         "btn_buy": "💳 Buy Premium",
         "btn_buy_vip": "💳 Buy VIP",
@@ -223,9 +223,9 @@
         "btn_no_filter_fallback": "🎲 Search Without Filters",
         "partner_info": "🔎 __Partner:__ {gender} · Age {age} · {country}",
         "unknown": "—",
-        "reconnect_offer": "👑 **VIP:** Want to chat with this partner again?",
+        "reconnect_offer": "🔁 **Want to chat with this partner again?**",
         "btn_reconnect": "🔁 Reconnect",
-        "reconnect_request": "👑 **Your last partner (VIP) wants to chat again.**\n\nAccept to reconnect, or decline. This request expires soon.",
+        "reconnect_request": "🔁 **Your last partner wants to chat again.**\n\nAccept to reconnect, or decline. This request expires soon.",
         "btn_reconnect_accept": "✅ Accept",
         "btn_reconnect_decline": "❌ Decline",
         "reconnect_sent": "🔁 **Reconnect request sent.** We will tell you if your partner accepts.",
@@ -238,7 +238,8 @@
         "reconnect_pending": "⏳ A reconnect request is already pending. Please wait for the answer.",
         "reconnect_cooldown": "⏳ Please wait a few minutes before requesting this partner again.",
         "reconnect_unavailable": "🔴 **Your last partner is not available to reconnect right now.**",
-        "btn_reconnect_dashboard": "🔁 Reconnect Last Partner"
+        "btn_reconnect_dashboard": "🔁 Reconnect Last Partner",
+        "reconnect_paid_only": "🔁 **Reconnect is a Premium feature.**\n\nGet Premium or Flirty VIP to chat again with your last partner."
     },
     "gift": {
         "title": "🎁 **Send a gift to your partner**\n\nThey will see the gift and their gift count goes up. Anonymous — they won't know it's you.",

@@ -100,7 +100,7 @@ def _plan_buttons(lang, plan_now, vip):
         # prompt from the handler instead of the settings UI.
         buttons.append([InlineKeyboardButton(
             get_message(lang, "vip.btn_filters"), callback_data="vip_filters")])
-        if plan_now == "vip":
+        if plan_now in ("premium", "vip"):
             buttons.append([InlineKeyboardButton(
                 get_message(lang, "vip.btn_reconnect_dashboard"),
                 callback_data="reconnect_last")])
