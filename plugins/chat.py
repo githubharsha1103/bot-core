@@ -5,7 +5,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 from utils import get_message, storage, custom_filters, database, ChatQueue, build_main_keyboard
 from logic import (
+    GIFTS,
     RECONNECT_COOLDOWN_SECONDS,
+    gift_badge,
+    top_gift,
     RECONNECT_TTL_SECONDS,
     WAIT_NOTICE_SECONDS,
     normalize_vip_filters,
@@ -16,7 +19,7 @@ from logic import (
     vip_filters_active,
 )
 import asyncio
-import re, random, io, time
+import re, random, io, time, json
 
 chat_queue = ChatQueue()
 
@@ -76,6 +79,19 @@ def _match_text(viewer, partner):
         partner.get("sex") if paid else get_message(lang, "chat.label_gender"))
     if _is_vip(partner):
         text = get_message(lang, "vip_label") + text
+    count = int(partner.get("gifts_received") or 0)
+    text += "\n" + get_message(lang, "gift.match_line").format(
+        count=count, badge=gift_badge(count))
+    counts = partner.get("gift_counts")
+    if isinstance(counts, str):
+        try:
+            counts = json.loads(counts)
+        except Exception:
+            counts = {}
+    top = top_gift(counts)
+    if top:
+        text += "\n" + get_message(lang, "gift.top_line").format(
+            emoji=GIFTS[top]["emoji"], name=GIFTS[top]["name"])
     if _is_vip(viewer):
         info = partner_info(partner)
         unknown = get_message(lang, "vip.unknown")
@@ -88,11 +104,15 @@ def _match_text(viewer, partner):
 async def _send_match_messages(client, user_id, userdata, partner_id, partner_data):
     # Dead-chat clock starts at match time (covers reconnect too).
     await storage.start_chat_activity(user_id, partner_id)
+    def _gift_markup(viewer):
+        return InlineKeyboardMarkup([[
+            InlineKeyboardButton(get_message(viewer.get("lang"), "gift.btn_send"),
+                                 callback_data="gift:menu")]])
     await asyncio.gather(
         try_send(client, user_id, _match_text(userdata, partner_data),
-                 reply_markup=ReplyKeyboardRemove()),
+                 reply_markup=_gift_markup(userdata)),
         try_send(client, partner_id, _match_text(partner_data, userdata),
-                 reply_markup=ReplyKeyboardRemove())
+                 reply_markup=_gift_markup(partner_data))
     )
 
 async def matchmaking(user_id, userdata, to_sex: str, client: Client,
@@ -419,8 +439,8 @@ async def chatmessage(client: Client, message: Message):
                 )
                 await asyncio.gather(
                     storage.clear_chat_activity(user_id, user_chat),
-                    storage.set_user(user_id, {"status": "standby", "in_chat": 0, "last_partner": user_chat}),
-                    storage.set_user(user_chat, {"status": "standby", "in_chat": 0, "last_partner": user_id}),
+                    storage.set_user(user_id, {"status": "standby", "in_chat": 0, "last_partner": user_chat, "last_chat_ended_at": int(time.time())}),
+                    storage.set_user(user_chat, {"status": "standby", "in_chat": 0, "last_partner": user_id, "last_chat_ended_at": int(time.time())}),
                     try_send(client, user_id, get_message(user.get("lang"), "chat.stopped.you"), reply_markup=user_keyboard),
                     try_send(client, user_chat, get_message(user_chat_lang, "chat.stopped.partner"), reply_markup=partner_keyboard)
                 )

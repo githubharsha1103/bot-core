@@ -113,7 +113,8 @@ async def _end_dead_chat(client, a_id, b_id, a_user, b_user, action):
     for uid, user in users.items():
         await storage.set_user(uid, {
             "status": "standby", "in_chat": 0,
-            "last_partner": b_id if uid == a_id else a_id})
+            "last_partner": b_id if uid == a_id else a_id,
+            "last_chat_ended_at": int(time.time())})
     await storage.clear_chat_activity(a_id, b_id)
 
     for uid, user in users.items():

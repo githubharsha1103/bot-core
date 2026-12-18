@@ -337,3 +337,29 @@ class DeadChatTests(unittest.TestCase):
         en = json.loads((ROOT / "languages" / "en.json").read_text(encoding="utf-8"))
         self.assertIn("inactivity_ended", en["chat"])
         self.assertIn("partner_away_requeue", en["chat"])
+
+
+class GiftTests(unittest.TestCase):
+    def test_badge_levels(self):
+        from logic import gift_badge
+        self.assertIn("New", gift_badge(0))
+        self.assertIn("Popular", gift_badge(10))
+        self.assertIn("Hot", gift_badge(50))
+        self.assertIn("Star", gift_badge(200))
+
+    def test_parse_payload(self):
+        from logic import parse_gift_payload
+        self.assertEqual(parse_gift_payload("gift-rose-123"), ("rose", 123))
+        self.assertEqual(parse_gift_payload("gift-rose-x"), (None, None))
+        self.assertEqual(parse_gift_payload("premium-1"), (None, None))
+
+    def test_eligibility_18_plus_both(self):
+        from logic import gift_eligible
+        self.assertTrue(gift_eligible({"age": 20}, {"age": 18}))
+        self.assertFalse(gift_eligible({"age": 20}, {"age": 17}))
+        self.assertFalse(gift_eligible({}, {"age": 30}))
+
+    def test_top_gift_by_price(self):
+        from logic import top_gift
+        self.assertEqual(top_gift({"rose": 9, "crown": 1}), "crown")
+        self.assertIsNone(top_gift({}))

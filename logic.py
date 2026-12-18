@@ -452,3 +452,64 @@ def dead_chat_action(matched_at, last_activity_at, a_last_message_at,
     if now - last_activity_at >= threshold:
         return "inactivity"
     return None
+
+
+# --- In-chat gifts (own-bot Stars gifts; bot keeps 100%) ---
+GIFTS = {
+    "rose": {"emoji": "🌹", "name": "Rose", "price": 25},
+    "heart": {"emoji": "❤️", "name": "Heart", "price": 50},
+    "fire": {"emoji": "🔥", "name": "Fire", "price": 100},
+    "crown": {"emoji": "👑", "name": "Crown", "price": 250},
+    "diamond": {"emoji": "💎", "name": "Diamond", "price": 500},
+}
+GIFT_LAST_PARTNER_WINDOW = 600  # seconds after chat ends
+
+
+def gift_badge(count):
+    try:
+        count = int(count or 0)
+    except (TypeError, ValueError):
+        count = 0
+    if count >= 200:
+        return "👑 Star"
+    if count >= 50:
+        return "🔥 Hot"
+    if count >= 10:
+        return "🌹 Popular"
+    return "🌱 New"
+
+
+def top_gift(gift_counts):
+    if not isinstance(gift_counts, dict) or not gift_counts:
+        return None
+    best = None
+    for gift_id, count in gift_counts.items():
+        if gift_id in GIFTS and int(count or 0) > 0:
+            if best is None or GIFTS[gift_id]["price"] > GIFTS[best]["price"]:
+                best = gift_id
+    return best
+
+
+def parse_gift_payload(payload):
+    """gift-<gift_id>-<receiver_id> -> (gift_id, receiver_id) or (None, None)."""
+    parts = str(payload or "").split("-")
+    if len(parts) != 3 or parts[0] != "gift" or parts[1] not in GIFTS:
+        return None, None
+    try:
+        receiver_id = int(parts[2])
+    except ValueError:
+        return None, None
+    if receiver_id <= 0:
+        return None, None
+    return parts[1], receiver_id
+
+
+def gift_eligible(sender, receiver):
+    """Both sides must have stored age >= 18."""
+    for user in (sender, receiver):
+        try:
+            if int((user or {}).get("age") or 0) < 18:
+                return False
+        except (TypeError, ValueError):
+            return False
+    return True

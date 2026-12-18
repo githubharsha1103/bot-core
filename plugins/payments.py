@@ -6,7 +6,11 @@ import aiohttp
 
 from utils import storage, database, get_message, SUBSCRIPTIONS, GROUP_ID, FB_ACCESS, PIXEL_ID
 from logic import (
+    GIFTS,
     compute_new_expiry,
+    gift_badge,
+    gift_eligible,
+    parse_gift_payload,
     current_plan,
     parse_subscription_payload,
     promo_was_applied,
@@ -74,6 +78,20 @@ async def pre_checkout_query(client: Client, query: PreCheckoutQuery):
                             query.from_user.id, reason, payload,
                             query.total_amount, query.currency)
             await query.answer(False, "This payment could not be verified. Please reopen /premium and try again.")
+        return
+
+    gift_id, receiver_id = parse_gift_payload(payload)
+    if gift_id:
+        sender = await storage.get_user(query.from_user.id)
+        receiver = await storage.get_user(receiver_id)
+        if not sender or not receiver:
+            await query.answer(False, "Profile not found. Please restart the bot with /start.")
+        elif query.currency != "XTR" or query.total_amount != GIFTS[gift_id]["price"]:
+            await query.answer(False, "This payment could not be verified.")
+        elif receiver_id == query.from_user.id or not gift_eligible(sender, receiver):
+            await query.answer(False, "Gifts are only available between adult (18+) chat partners.")
+        else:
+            await query.answer(True)
         return
 
     if payload.startswith("unban"):
@@ -233,6 +251,33 @@ async def successful_payment(client: Client, message: Message):
 
         await message.reply(get_message(lang, "subscription.success").format(expiry=expires_at.strftime("%Y-%m-%d")))
 
+    elif parse_gift_payload(payload)[0]:
+        gift_id, receiver_id = parse_gift_payload(payload)
+        gift = GIFTS[gift_id]
+        lang = user.get("lang") or "en"
+        if payment_info.currency != "XTR" or payment_info.total_amount != gift["price"]:
+            logging.warning("Gift amount mismatch for user %s charge=%s", user_id, charge_id)
+        receiver_doc = await database.record_gift(user_id, receiver_id, gift_id, gift["price"])
+        count = int((receiver_doc or {}).get("gifts_received") or 0)
+        try:
+            await storage.set_user(receiver_id, {
+                "gifts_received": count,
+                "gift_counts": (receiver_doc or {}).get("gift_counts") or {}})
+        except Exception:
+            logging.exception("Failed to update gift cache for %s", receiver_id)
+        await _ledger_finish(charge_id, "completed", plan="gift",
+                             gift_id=gift_id, receiver_id=receiver_id)
+        receiver = await storage.get_user(receiver_id)
+        rlang = (receiver or {}).get("lang") or "en"
+        try:
+            await client.send_message(receiver_id, get_message(rlang, "gift.received").format(
+                emoji=gift["emoji"], name=gift["name"], count=count,
+                badge=gift_badge(count)))
+        except Exception:
+            logging.exception("Gift notification failed for %s", receiver_id)
+        await message.reply(get_message(lang, "gift.sent").format(
+            emoji=gift["emoji"], name=gift["name"]))
+
     elif payload.startswith("unban"):
         if payment_info.currency != "XTR" or payment_info.total_amount != UNBAN_PRICE_STARS:
             logging.warning("Unban amount mismatch for user %s charge=%s", user_id, charge_id)
@@ -283,6 +328,19 @@ async def check_service(client: Client, message: Message):
                         pass
                 except Exception as e:
                     logging.error(f"Error refunding user {user_id}: {e}")
+            case "gift":
+                try:
+                    await _ledger_finish(charge_id, "refunded")
+                    gift_id, receiver_id = parse_gift_payload(payload)
+                    if gift_id:
+                        doc = await database.record_gift(
+                            user_id, receiver_id, gift_id,
+                            GIFTS[gift_id]["price"], delta=-1)
+                        await storage.set_user(receiver_id, {
+                            "gifts_received": int((doc or {}).get("gifts_received") or 0),
+                            "gift_counts": (doc or {}).get("gift_counts") or {}})
+                except Exception as e:
+                    logging.error(f"Error refunding gift user {user_id}: {e}")
             case "unban":
                 try:
                     await _ledger_finish(charge_id, "refunded")

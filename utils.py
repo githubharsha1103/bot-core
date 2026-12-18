@@ -46,7 +46,11 @@ PAYLOAD_USER = {
     'vip_filters': '{}',
     'vip_age_min': 0,
     'vip_age_max': 0,
-    'vip_country': ''
+    'vip_country': '',
+    'gifts_received': 0,
+    'gift_counts': '{}',
+    'last_partner': 0,
+    'last_chat_ended_at': 0
 }
 MATCHMAKING_SCRIPT = """
 -- Queues are sorted sets (queue2:{sex}:{want}) scored by queue timestamp,
@@ -405,6 +409,20 @@ class Database:
     async def update_user(self, user_id: int, data: dict):
         if self.db is not None:
             return await self.db.users.update_one({"user_id": user_id}, {"$set": data})
+
+    async def record_gift(self, sender_id: int, receiver_id: int,
+                          gift_id: str, price: int, delta: int = 1):
+        """Atomically bump gift counters. Returns receiver's updated doc."""
+        if self.db is None:
+            return None
+        await self.db.users.update_one(
+            {"user_id": sender_id},
+            {"$inc": {"gifts_sent": delta, "gifts_sent_value": price * delta}})
+        return await self.db.users.find_one_and_update(
+            {"user_id": receiver_id},
+            {"$inc": {"gifts_received": delta, "gifts_received_value": price * delta,
+                      f"gift_counts.{gift_id}": delta}},
+            return_document=True)
 
     async def report_user(self, user_id: int, target_id: int, reason: str):
         """Record a report; None when the same report was made in the last

@@ -121,7 +121,8 @@
         "paysupport": "🆘 To receive support",
         "about": "❓ Help, rules and terms of the bot",
         "reconnect": "🔁 Reconnect with your last partner (VIP)",
-        "vipfilters": "🎯 VIP age & country filters"
+        "vipfilters": "🎯 VIP age & country filters",
+        "gift": "🎁 Send a gift to your chat partner"
     },
     "promocode": {
         "text_input": "🎟️ **Promo Code**\n\n__Enter your promo code__",
@@ -237,5 +238,20 @@
         "reconnect_pending": "⏳ A reconnect request is already pending. Please wait for the answer.",
         "reconnect_cooldown": "⏳ Please wait a few minutes before requesting this partner again.",
         "reconnect_unavailable": "🔴 **Your last partner is not available to reconnect right now.**"
+    },
+    "gift": {
+        "title": "🎁 **Send a gift to your partner**\n\nThey will see the gift and their gift count goes up. Anonymous — they won't know it's you.",
+        "last_partner_title": "🎁 **Gift your last partner**\n\nYour chat ended, but you can still surprise them. Anonymous — they won't know it's you.",
+        "no_chat": "🎁 **Gifts are sent to your chat partner.**\n\nStart a chat first, then use /gift to surprise them.",
+        "btn_find": "🔍 Find Partner",
+        "find_hint": "Tap **Find Partner** in the menu below to start a chat, then use /gift 🎁",
+        "not_eligible": "🎁 Gifts are only available between adult (18+) chat partners.",
+        "pay_info": "{emoji} **{name} Gift — {price} ⭐**\n\nTap below to pay with Telegram Stars.",
+        "pay_btn": "⭐ Pay with Stars",
+        "sent": "{emoji} **{name} sent!** Your partner received your gift 🎁",
+        "received": "{emoji} **Your partner sent you a {name}!**\n\n🎁 Gifts received: {count} · {badge}",
+        "btn_send": "🎁 Send Gift",
+        "match_line": "🎁 __Gifts received:__ {count} · {badge}",
+        "top_line": "👑 __Top gift:__ {emoji} {name}"
     }
 }
