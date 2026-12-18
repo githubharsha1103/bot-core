@@ -130,6 +130,11 @@ async def matchmaking(user_id, userdata, to_sex: str, client: Client,
     # VIP includes Premium gender search; filters only for VIP.
     filters = normalize_vip_filters(userdata.get("vip_filters")) \
         if is_vip and use_filters else None
+    # VIP gender filter: a random search becomes a gender search.
+    if filters and filters.get("gender") and to_sex == "A":
+        to_sex = filters["gender"]
+        premium = True
+        QUEUE_KEY = f"queue2:{from_sex}:{to_sex}"
     await storage.set_user(user_id, {"search_want": to_sex}, chat=True)
 
     result = await storage.search_partner(

@@ -34,10 +34,15 @@ def _age_label(lang, age_min, age_max):
     return f"{age_min}-{age_max}"
 
 
+def _gender_label(lang, gender):
+    return {"F": "👩 Girl", "M": "👨 Guy"}.get(
+        gender, get_message(lang, "vip.filters_any_gender"))
+
 def _filters_text(lang, current):
     return get_message(lang, "vip.filters_title").format(
         age=_age_label(lang, current["age_min"], current["age_max"]),
         country=current["country"] or get_message(lang, "vip.filters_any_country"),
+        gender=_gender_label(lang, current.get("gender", "")),
     )
 
 
@@ -47,6 +52,8 @@ def _filters_markup(lang):
                               callback_data="vipf_age")],
         [InlineKeyboardButton(get_message(lang, "vip.btn_filter_country"),
                               callback_data="vipf_country")],
+        [InlineKeyboardButton(get_message(lang, "vip.btn_filter_gender"),
+                              callback_data="vipf_gender")],
         [InlineKeyboardButton(get_message(lang, "vip.btn_filter_clear"),
                               callback_data="vipf_clear")],
         [InlineKeyboardButton(get_message(lang, "subscription.back"),
@@ -61,6 +68,7 @@ async def _save_filters(user_id, user, current):
         "vip_age_min": current["age_min"],
         "vip_age_max": current["age_max"],
         "vip_country": current["country"],
+        "vip_gender": current.get("gender", ""),
     }
     await database.update_user(user_id, fields)
     await storage.set_user(user_id, {
@@ -220,6 +228,42 @@ async def vip_filter_clear(client: Client, call: CallbackQuery):
         await _upgrade_prompt(call.message, user)
         return
     await _save_filters(call.from_user.id, user,
-                        {"age_min": 0, "age_max": 0, "country": ""})
+                        {"age_min": 0, "age_max": 0, "country": "", "gender": ""})
     await call.answer(get_message(user.get("lang") or "en", "vip.filters_saved"))
+    await _render_filters(call.message, user)
+
+
+@Client.on_callback_query(filters.regex(r"^vipf_gender(?:_(any|M|F))?$"))
+async def vip_filter_gender(client: Client, call: CallbackQuery):
+    user = await storage.get_user(call.from_user.id)
+    if not user or not call.message or not call.message.chat:
+        await call.answer()
+        return
+    if not _is_vip(user):
+        await call.answer()
+        await _upgrade_prompt(call.message, user)
+        return
+    lang = user.get("lang") or "en"
+    choice = call.matches[0].group(1)
+    if choice is None:
+        await call.answer()
+        rows = [
+            [InlineKeyboardButton(get_message(lang, "vip.filters_any_gender"),
+                                  callback_data="vipf_gender_any")],
+            [InlineKeyboardButton("👩 Girl", callback_data="vipf_gender_F"),
+             InlineKeyboardButton("👨 Guy", callback_data="vipf_gender_M")],
+            [InlineKeyboardButton(get_message(lang, "subscription.back"),
+                                  callback_data="vip_filters")],
+        ]
+        try:
+            await call.message.edit_text(
+                get_message(lang, "vip.filters_choose_gender"),
+                reply_markup=InlineKeyboardMarkup(rows))
+        except MessageNotModified:
+            pass
+        return
+    current = normalize_vip_filters(user.get("vip_filters"))
+    current["gender"] = "" if choice == "any" else choice
+    await _save_filters(call.from_user.id, user, current)
+    await call.answer(get_message(lang, "vip.filters_saved"))
     await _render_filters(call.message, user)

@@ -303,12 +303,16 @@ def normalize_vip_filters(raw):
         country = ""
     else:
         country = country.strip()
-    return {"age_min": age_min, "age_max": age_max, "country": country}
+    gender = str(data.get("gender") or "").strip().upper()
+    if gender not in ("M", "F"):
+        gender = ""
+    return {"age_min": age_min, "age_max": age_max, "country": country,
+            "gender": gender}
 
 
 def vip_filters_active(filters):
     f = normalize_vip_filters(filters)
-    return bool(f["age_min"] or f["country"])
+    return bool(f["age_min"] or f["country"] or f["gender"])
 
 
 def partner_matches_filters(partner, filters):
@@ -325,6 +329,8 @@ def partner_matches_filters(partner, filters):
         if age is None or not f["age_min"] <= age <= f["age_max"]:
             return False
     if f["country"] and (partner.get("country") or "") != f["country"]:
+        return False
+    if f["gender"] and (partner.get("sex") or "") != f["gender"]:
         return False
     return True
 

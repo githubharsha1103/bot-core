@@ -47,6 +47,7 @@ PAYLOAD_USER = {
     'vip_age_min': 0,
     'vip_age_max': 0,
     'vip_country': '',
+    'vip_gender': '',
     'gifts_received': 0,
     'gift_counts': '{}',
     'last_partner': 0,
@@ -121,6 +122,8 @@ local function passes(candidate_id, tier)
         local c_country = redis.call("HGET", "userdata:"..candidate_id, "vip_country") or ""
         if c_min > 0 and (my_age < c_min or my_age > c_max) then return false end
         if c_country ~= "" and c_country ~= my_country then return false end
+        local c_gender = redis.call("HGET", "userdata:"..candidate_id, "vip_gender") or ""
+        if c_gender ~= "" and c_gender ~= from_sex then return false end
     end
     return true
 end
@@ -657,7 +660,7 @@ class Storage:
         # searches unfiltered (but a VIP waiter's filters still apply
         # to them, enforced inside the Lua).
         f = normalize_vip_filters(filters) if vip else {
-            "age_min": 0, "age_max": 0, "country": ""}
+            "age_min": 0, "age_max": 0, "country": "", "gender": ""}
         try:
             my_age = int(age)
         except (TypeError, ValueError):

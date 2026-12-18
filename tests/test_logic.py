@@ -183,14 +183,14 @@ if __name__ == "__main__":
 class VipFilterTests(unittest.TestCase):
     def test_normalize_filters(self):
         self.assertEqual(normalize_vip_filters(None),
-                         {"age_min": 0, "age_max": 0, "country": ""})
+                         {"age_min": 0, "age_max": 0, "country": "", "gender": ""})
         self.assertEqual(
             normalize_vip_filters('{"age_min": 18, "age_max": 24, "country": "India"}'),
-            {"age_min": 18, "age_max": 24, "country": "India"})
+            {"age_min": 18, "age_max": 24, "country": "India", "gender": ""})
         # Unknown range / Earth degrade to "any".
         self.assertEqual(normalize_vip_filters(
             {"age_min": 13, "age_max": 17, "country": "Earth"}),
-            {"age_min": 0, "age_max": 0, "country": ""})
+            {"age_min": 0, "age_max": 0, "country": "", "gender": ""})
         self.assertFalse(vip_filters_active({}))
         self.assertTrue(vip_filters_active({"country": "India"}))
 
@@ -208,6 +208,12 @@ class VipFilterTests(unittest.TestCase):
         self.assertFalse(partner_matches_filters({"age": 21}, f))
         self.assertTrue(partner_matches_filters({"age": 15}, {}))
         self.assertTrue(partner_matches_filters(None, {}))
+        # Gender filter (owner request 2026-12-18).
+        gf = {"gender": "F"}
+        self.assertTrue(vip_filters_active(gf))
+        self.assertTrue(partner_matches_filters({"sex": "F"}, gf))
+        self.assertFalse(partner_matches_filters({"sex": "M"}, gf))
+        self.assertEqual(normalize_vip_filters({"gender": "x"})["gender"], "")
 
 
 class PriorityChoiceTests(unittest.TestCase):
