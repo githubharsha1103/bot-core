@@ -287,6 +287,18 @@ async def gen_captcha():
     markup = InlineKeyboardMarkup(btns)
     return bio, a, markup
 
+@Client.on_message((filters.regex("^[🎲👩👨]") | filters.command("match")) & filters.text & filters.private & custom_filters.status("chatting"), group=-6)
+async def already_searching(client: Client, message: Message):
+    """Find buttons while already searching used to be silently ignored,
+    which looks like a dead bot (paid searches never time out). Reply
+    with the still-searching notice instead. In an active chat, let the
+    message relay to the partner as normal text."""
+    user = await storage.get_user(message.from_user.id)
+    if not user or user.get("in_chat"):
+        return
+    await message.reply(get_message(user.get("lang"), "chat.still_waiting"))
+    message.stop_propagation()
+
 @Client.on_message((filters.regex("^🎲") | filters.command("match")) & filters.text & filters.private & ~custom_filters.status("chatting"))
 async def basic_chat(client: Client, message: Message):
     user_id = message.from_user.id
