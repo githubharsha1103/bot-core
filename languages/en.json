@@ -20,7 +20,7 @@
             "👨 Find Guy"
         ],
         [
-            "🔥 Hot Girls (18+)"
+            "💋 Flirty VIP"
         ]
     ],
     "sexchat": {
@@ -135,7 +135,7 @@
     },
     "subscription": {
         "info": "🔥 **Premium Plan Benefits**\n\n1. 👩‍❤️‍💋‍👨 **Find by Gender:** Choose to match with girls or guys.\n2. 📸 **Send Photos, GIFs, Videos and Stickers** in chat.\n3. 🧩 **No Captcha:** Start chatting instantly.\n4. 👁️ **See Partner Gender** on every match.\n\n__No refunds will be issued.__\n**Select the duration to buy.** __The longer the duration, the bigger the discount!__👇",
-        "info_vip": "👑 **VIP Plan Benefits**\n\nIncludes everything in Premium, plus:\n\n1. 🚀 **Priority Matching:** You are matched ahead of free and Premium users.\n2. 🎯 **Age & Country Filters:** Only match partners in your chosen age range and country (set them with the VIP Filters button below).\n3. 👑 **VIP Badge:** Your partner sees you are VIP.\n4. 🔎 **Partner Info:** See your partner's gender, age and country on every match.\n5. 🔁 **Reconnect:** Ask to chat again with your last partner using /reconnect.\n6. 🔥 **Hot Girls (18+):** Access the exclusive adult section and VIP club.\n\n__No refunds will be issued.__\n**Select the duration to buy.** __The longer the duration, the bigger the discount!__👇",
+        "info_vip": "💋 **Flirty VIP**\n\nIncludes everything in Premium, plus:\n\n1. 🚀 **Priority Matching:** You are matched ahead of free and Premium users.\n2. 🎯 **Age & Country Filters:** Only match partners in your chosen age range and country (set them with the VIP Filters button below).\n3. 👑 **VIP Badge:** Your partner sees you are VIP.\n4. 🔎 **Partner Info:** See your partner's gender, age and country on every match.\n5. 🔁 **Reconnect:** Ask to chat again with your last partner using /reconnect.\n6. 🎁 **Gifts:** Send gifts in chat with /gift and build your gift badge.\n\n__No refunds will be issued.__\n**Select the duration to buy.** __The longer the duration, the bigger the discount!__👇",
         "btn_buy": "💳 Buy Premium",
         "btn_buy_vip": "💳 Buy VIP",
         "packages": "📦 **Select a package:**",
@@ -237,7 +237,8 @@
         "reconnect_in_chat": "🔁 You are already in a chat. /stop first, then use /reconnect.",
         "reconnect_pending": "⏳ A reconnect request is already pending. Please wait for the answer.",
         "reconnect_cooldown": "⏳ Please wait a few minutes before requesting this partner again.",
-        "reconnect_unavailable": "🔴 **Your last partner is not available to reconnect right now.**"
+        "reconnect_unavailable": "🔴 **Your last partner is not available to reconnect right now.**",
+        "btn_reconnect_dashboard": "🔁 Reconnect Last Partner"
     },
     "gift": {
         "title": "🎁 **Send a gift to your partner**\n\nThey will see the gift and their gift count goes up. Anonymous — they won't know it's you.",
@@ -252,6 +253,8 @@
         "received": "{emoji} **Your partner sent you a {name}!**\n\n🎁 Gifts received: {count} · {badge}",
         "btn_send": "🎁 Send Gift",
         "match_line": "🎁 __Gifts received:__ {count} · {badge}",
-        "top_line": "👑 __Top gift:__ {emoji} {name}"
+        "top_line": "👑 __Top gift:__ {emoji} {name}",
+        "my_gifts": "🎁 **My Gifts**\n\nReceived: {count} · {badge}\nTop gift: {top}\n\nSend gifts to your partner in chat with /gift 🎁",
+        "btn_my_gifts": "🎁 My Gifts"
     }
 }

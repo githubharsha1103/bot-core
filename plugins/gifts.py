@@ -12,7 +12,7 @@ from pyrogram.types import (
 import time
 
 from utils import get_message, storage
-from logic import GIFTS, GIFT_LAST_PARTNER_WINDOW, gift_eligible
+from logic import GIFTS, GIFT_LAST_PARTNER_WINDOW, gift_badge, gift_eligible, top_gift
 
 
 async def _gift_target(user):
@@ -125,3 +125,22 @@ async def gift_buy(client: Client, call: CallbackQuery):
             emoji=gift["emoji"], name=gift["name"], price=gift["price"]),
         reply_markup=InlineKeyboardMarkup([[
             InlineKeyboardButton(get_message(lang, "gift.pay_btn"), url=link)]]))
+
+
+@Client.on_callback_query(filters.regex(r"^my_gifts$"), group=-5)
+async def my_gifts(client: Client, call: CallbackQuery):
+    user = await storage.get_user(call.from_user.id)
+    lang = (user or {}).get("lang")
+    count = int((user or {}).get("gifts_received") or 0)
+    counts = (user or {}).get("gift_counts")
+    if isinstance(counts, str):
+        import json as _json
+        try:
+            counts = _json.loads(counts)
+        except Exception:
+            counts = {}
+    top = top_gift(counts)
+    top_text = f"{GIFTS[top]['emoji']} {GIFTS[top]['name']}" if top else "—"
+    await call.answer()
+    await client.send_message(call.from_user.id, get_message(lang, "gift.my_gifts").format(
+        count=count, badge=gift_badge(count), top=top_text))

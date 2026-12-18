@@ -1154,19 +1154,9 @@ async def build_main_keyboard(lang: str) -> ReplyKeyboardMarkup:
     rows = get_message(lang, "startbtn")
     if not isinstance(rows, list):
         rows = get_message("en", "startbtn")
-    hot_enabled = await storage.is_hot_girls_enabled()
-    filtered_rows = []
-    for row in rows:
-        if hot_enabled:
-            filtered_rows.append(list(row))
-        else:
-            new_row = [btn for btn in row if not str(btn).startswith("🔥")]
-            if new_row:
-                filtered_rows.append(new_row)
-    # Main menu stays as the owner wants it: Find Partner, Find Girl/Guy,
-    # Hot Girls. Premium/VIP/Help remain available via /premium, /vip and
-    # /about commands.
-    return ReplyKeyboardMarkup(filtered_rows, resize_keyboard=True)
+    # Main menu (owner's choice): Find Partner, Find Girl/Guy, Flirty VIP.
+    return ReplyKeyboardMarkup([list(row) for row in rows],
+                               resize_keyboard=True)
 
 import sys
 if "main.py" in sys.argv[0]:

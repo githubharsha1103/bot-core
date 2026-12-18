@@ -100,6 +100,12 @@ def _plan_buttons(lang, plan_now, vip):
         # prompt from the handler instead of the settings UI.
         buttons.append([InlineKeyboardButton(
             get_message(lang, "vip.btn_filters"), callback_data="vip_filters")])
+        if plan_now == "vip":
+            buttons.append([InlineKeyboardButton(
+                get_message(lang, "vip.btn_reconnect_dashboard"),
+                callback_data="reconnect_last")])
+        buttons.append([InlineKeyboardButton(
+            get_message(lang, "gift.btn_my_gifts"), callback_data="my_gifts")])
     return buttons
 
 async def _render_plan(client, message, user, vip, edit=False):
@@ -133,6 +139,7 @@ async def _render_plan(client, message, user, vip, edit=False):
 @Client.on_message(filters.command(["premium", "vip"]) & filters.private)
 @Client.on_message(filters.regex(r"^💎") & filters.private & filters.text)
 @Client.on_message(filters.regex(r"^👑 VIP$") & filters.private & filters.text)
+@Client.on_message(filters.regex(r"^💋") & filters.private & filters.text)
 async def premium_command(client: Client, message: Message, back=False, vip=False):
     user = await storage.get_user(message.chat.id)
     if not user:
@@ -141,7 +148,7 @@ async def premium_command(client: Client, message: Message, back=False, vip=Fals
     if getattr(message, "command", None):
         if message.command[0] == "vip":
             vip = True
-    elif message.text and message.text.startswith("👑"):
+    elif message.text and message.text.startswith(("👑", "💋")):
         vip = True
 
     await _render_plan(client, message, user, vip, edit=back)
