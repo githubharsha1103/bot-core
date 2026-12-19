@@ -6,7 +6,7 @@ from pyrogram.errors import MessageNotModified, UserNotParticipant
 import aiohttp
 import logging
 
-from utils import storage, ADMINS, get_available_languages, get_message, database, custom_filters, CHANNEL_ID, CREATORS, broadcast_manager, GROUP_ID, update_subscription_price
+from utils import storage, ADMINS, get_available_languages, get_message, database, custom_filters, CHANNEL_ID, CREATORS, broadcast_manager, GROUP_ID, update_subscription_price, list_promocodes, set_promocode, toggle_promocode, delete_promocode
 from plugins.middleware import country_keyboard
 import asyncio
 from datetime import datetime, timedelta, timezone
@@ -871,3 +871,60 @@ async def collect_profiles(client: Client, message: Message):
     await broadcast_manager.start_broadcast(broadcast_users, payloads, "personalized")
     await _monitor_collection_broadcast(status_msg, message, details)
     message.stop_propagation()
+
+
+def _promocodes_view():
+    codes = list_promocodes()
+    if not codes:
+        return ("🎟 **Promo Codes**\n\nNo promo codes yet.\n\n"
+                "Create: `/addpromo CHRISTMAS10 10`", None)
+    lines = ["🎟 **Promo Codes**", ""]
+    rows = []
+    for code, data in sorted(codes.items()):
+        active = bool((data or {}).get("active"))
+        lines.append(f"{'🟢' if active else '🔴'} `{code}` — {(data or {}).get('value')}% off"
+                     f" ({'active' if active else 'off'})")
+        rows.append([
+            InlineKeyboardButton(f"{'⏸ Turn off' if active else '▶️ Turn on'} {code}",
+                                 callback_data=f"adminpromo:toggle:{code}"),
+            InlineKeyboardButton(f"🗑 {code}", callback_data=f"adminpromo:del:{code}"),
+        ])
+    lines += ["", "Create: `/addpromo CODE 10`  (code + % off)"]
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+@Client.on_message(filters.command("promocodes") & filters.user(ADMINS), group=-10)
+async def promocodes_admin(client: Client, message: Message):
+    text, markup = _promocodes_view()
+    await message.reply(text, reply_markup=markup)
+    message.stop_propagation()
+
+@Client.on_message(filters.command("addpromo") & filters.user(ADMINS), group=-10)
+async def addpromo_admin(client: Client, message: Message):
+    args = message.text.split()
+    if len(args) != 3 or not args[2].isdigit() or not (1 <= int(args[2]) <= 90):
+        await message.reply("Usage: `/addpromo CHRISTMAS10 10`\n(code + discount % 1-90)")
+    else:
+        code = args[1].upper()
+        set_promocode(code, int(args[2]), active=True)
+        await message.reply(f"✅ Promo code `{code}` active — {args[2]}% off Premium/VIP.\n"
+                            f"Users: /promocode then enter `{code}`")
+    message.stop_propagation()
+
+@Client.on_callback_query(filters.regex(r"^adminpromo:") & filters.user(ADMINS))
+async def adminpromo_callback(client, call):
+    try:
+        _, action, code = call.data.split(":", 2)
+    except ValueError:
+        await call.answer("Invalid", show_alert=True)
+        return
+    if action == "toggle":
+        result = toggle_promocode(code)
+        await call.answer(f"{code} {'ON' if result and result.get('active') else 'OFF'}")
+    elif action == "del":
+        delete_promocode(code)
+        await call.answer(f"{code} deleted")
+    text, markup = _promocodes_view()
+    try:
+        await call.message.edit_text(text, reply_markup=markup)
+    except MessageNotModified:
+        pass

@@ -41,7 +41,7 @@ def _active_discount(user):
 
 async def process_promo_code(client, message, code, user):
     lang = user.get("lang", "en")
-    code = (code or "").strip()
+    code = (code or "").strip().upper()
 
     promocodes = SUBSCRIPTIONS.get("promocodes", {})
     promo_data = promocodes.get(code)

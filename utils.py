@@ -325,6 +325,43 @@ def update_subscription_price(plan_type: str, duration: int, stars: int):
 
     return old_price
 
+def _save_subscriptions():
+    with open("./subscriptions.json", "w", encoding="utf-8") as f:
+        json.dump(SUBSCRIPTIONS, f, indent=3)
+    with open("./subscriptions.json", "r", encoding="utf-8") as f:
+        new_data = json.load(f)
+    SUBSCRIPTIONS.clear()
+    SUBSCRIPTIONS.update(new_data)
+
+def list_promocodes():
+    return dict(SUBSCRIPTIONS.get("promocodes", {}) or {})
+
+def set_promocode(code, percent, active=True):
+    code = str(code).strip().upper()
+    if not code or not (1 <= int(percent) <= 90):
+        return None
+    SUBSCRIPTIONS.setdefault("promocodes", {})[code] = {
+        "value": int(percent), "active": bool(active)}
+    _save_subscriptions()
+    return SUBSCRIPTIONS["promocodes"][code]
+
+def toggle_promocode(code):
+    code = str(code).strip().upper()
+    promo = (SUBSCRIPTIONS.get("promocodes", {}) or {}).get(code)
+    if not promo:
+        return None
+    promo["active"] = not promo.get("active")
+    _save_subscriptions()
+    return SUBSCRIPTIONS["promocodes"][code]
+
+def delete_promocode(code):
+    code = str(code).strip().upper()
+    if code not in (SUBSCRIPTIONS.get("promocodes", {}) or {}):
+        return False
+    del SUBSCRIPTIONS["promocodes"][code]
+    _save_subscriptions()
+    return True
+
 def get_commands(lang):
     data = get_language_data(lang)
     commands = data.get('commands')
