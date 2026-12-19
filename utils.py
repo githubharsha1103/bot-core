@@ -336,12 +336,16 @@ def _save_subscriptions():
 def list_promocodes():
     return dict(SUBSCRIPTIONS.get("promocodes", {}) or {})
 
-def set_promocode(code, percent, active=True):
+def set_promocode(code, percent, active=True, vip_percent=None):
     code = str(code).strip().upper()
-    if not code or not (1 <= int(percent) <= 90):
+    vip_percent = percent if vip_percent is None else vip_percent
+    if not code or not (0 <= int(percent) <= 90) or not (0 <= int(vip_percent) <= 90):
+        return None
+    if int(percent) == 0 and int(vip_percent) == 0:
         return None
     SUBSCRIPTIONS.setdefault("promocodes", {})[code] = {
-        "value": int(percent), "active": bool(active)}
+        "value": int(percent), "premium_value": int(percent),
+        "vip_value": int(vip_percent), "active": bool(active)}
     _save_subscriptions()
     return SUBSCRIPTIONS["promocodes"][code]
 

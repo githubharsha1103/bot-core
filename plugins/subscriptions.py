@@ -8,6 +8,7 @@ from logic import (
     discounted_price as _discounted_price,
     is_promo_cancel,
     parse_subscription,
+    promo_percent,
     subscription_expiry,
     subscription_is_active,
 )
@@ -26,7 +27,7 @@ durations = {
 def get_discounted_price(price, discount_percent):
     return _discounted_price(price, discount_percent)
 
-def _active_discount(user):
+def _active_discount(user, plan=None):
     """(percent, code) for the user's promo, 0 when inactive/expired."""
     try:
         discount = int(user.get("promo_discount") or 0)
@@ -34,7 +35,7 @@ def _active_discount(user):
         discount = 0
     if discount <= 0:
         return 0, None
-    active, percent = is_promo_active(user.get("promo_code"))
+    active, percent = is_promo_active(user.get("promo_code"), plan)
     if not active:
         return 0, None
     return int(percent), user.get("promo_code")
@@ -47,12 +48,18 @@ async def process_promo_code(client, message, code, user):
     promo_data = promocodes.get(code)
 
     if promo_data and promo_data.get("active"):
+        premium_pct = promo_percent(promo_data, "premium")
+        vip_pct = promo_percent(promo_data, "vip")
         await storage.set_user(message.chat.id, {
             "status": "standby",
-            "promo_discount": promo_data['value'],
+            "promo_discount": max(premium_pct, vip_pct),
+            "promo_discount_premium": premium_pct,
+            "promo_discount_vip": vip_pct,
             "promo_code": code
         })
-        await message.reply(get_message(lang, "promocode.valid").format(promo_data['value']))
+        await message.reply(
+            f"🎉 Promo applied! Premium {premium_pct}% off · "
+            f"💋 Flirty VIP {vip_pct}% off")
         # Show packages for the plan the user is not already on top of:
         # VIP users extend VIP, everyone else sees Premium first.
         await premium_command(client, message,
@@ -61,11 +68,11 @@ async def process_promo_code(client, message, code, user):
         await storage.set_user(message.chat.id, {"status": "standby"})
         await message.reply(get_message(lang, "promocode.invalid"))
 
-def is_promo_active(code):
+def is_promo_active(code, plan=None):
     try:
         promo = SUBSCRIPTIONS.get("promocodes", {}).get(code)
         if promo and isinstance(promo, dict) and promo.get("active"):
-            return True, promo.get("value")
+            return True, promo_percent(promo, plan)
         return False, 0
     except Exception:
         return False, 0
@@ -222,7 +229,7 @@ async def _show_packages(client, call: CallbackQuery, plan_key):
             await _render_plan(client, call.message, user, vip=True, edit=True)
         return
 
-    discount_percent, _ = _active_discount(user)
+    discount_percent, _ = _active_discount(user, plan_key)
     buttons = []
     for package in SUBSCRIPTIONS[plan_key]["packages"]:
         price_stars = package["price"][0]
@@ -341,8 +348,8 @@ async def select_payment_method(client: Client, call: CallbackQuery):
         return await call.answer("Package not found", show_alert=True)
 
     price_stars_final = info_package["price"][0]
-    discount_percent, _ = _active_discount(user)
-    if int(user.get("promo_discount") or 0) > 0 and discount_percent == 0:
+    discount_percent, _ = _active_discount(user, plan_key)
+    if int(user.get("promo_discount") or 0) > 0 and discount_percent == 0 and not is_promo_active(user.get("promo_code"))[0]:
         await storage.set_user(call.from_user.id, {"promo_discount": 0, "promo_code": ""})
         await call.answer(get_message(lang, "promocode.expired_alert"), show_alert=True)
         if call.message and call.message.chat:

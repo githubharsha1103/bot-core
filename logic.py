@@ -206,7 +206,7 @@ def validate_subscription_payment(payload, currency, total_amount,
         promo = (subscriptions or {}).get("promocodes", {}).get(
             user.get("promo_code"))
         if discount > 0 and promo and promo.get("active"):
-            acceptable.add(discounted_price(price, promo.get("value", discount)))
+            acceptable.add(discounted_price(price, promo_percent(promo, plan)))
     expected = discounted_price(price, discount) if discount else price
 
     if total_amount not in acceptable:
@@ -214,6 +214,18 @@ def validate_subscription_payment(payload, currency, total_amount,
             return False, "wrong_amount", plan, package, expected
         return True, "amount_mismatch", plan, package, expected
     return True, "ok", plan, package, expected
+
+
+def promo_percent(promo, plan=None):
+    """Discount % for a plan; legacy codes use one value for both."""
+    if not promo:
+        return 0
+    key = "vip_value" if plan == "vip" else "premium_value"
+    value = promo.get(key, promo.get("value", 0))
+    try:
+        return max(0, min(90, int(value or 0)))
+    except (TypeError, ValueError):
+        return 0
 
 
 def promo_was_applied(total_amount, package, user):
@@ -225,10 +237,17 @@ def promo_was_applied(total_amount, package, user):
         discount = int(user.get("promo_discount") or 0)
     except (TypeError, ValueError):
         return False
-    if discount <= 0:
-        return False
-    return total_amount == discounted_price(package["price"][0], discount) \
+    percents = {discount}
+    for field in ("promo_discount_premium", "promo_discount_vip"):
+        try:
+            percents.add(int(user.get(field) or 0))
+        except (TypeError, ValueError):
+            pass
+    return any(
+        percent > 0
+        and total_amount == discounted_price(package["price"][0], percent)
         and total_amount != package["price"][0]
+        for percent in percents)
 
 
 def is_promo_cancel(text):

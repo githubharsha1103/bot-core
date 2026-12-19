@@ -877,19 +877,21 @@ def _promocodes_view():
     codes = list_promocodes()
     if not codes:
         return ("🎟 **Promo Codes**\n\nNo promo codes yet.\n\n"
-                "Create: `/addpromo CHRISTMAS10 10`", None)
+                "Create: `/addpromo CHRISTMAS10 10 20` (Premium% VIP%)", None)
     lines = ["🎟 **Promo Codes**", ""]
     rows = []
     for code, data in sorted(codes.items()):
         active = bool((data or {}).get("active"))
-        lines.append(f"{'🟢' if active else '🔴'} `{code}` — {(data or {}).get('value')}% off"
+        data = data or {}
+        lines.append(f"{'🟢' if active else '🔴'} `{code}` — Premium {data.get('premium_value', data.get('value'))}%"
+                     f" · VIP {data.get('vip_value', data.get('value'))}%"
                      f" ({'active' if active else 'off'})")
         rows.append([
             InlineKeyboardButton(f"{'⏸ Turn off' if active else '▶️ Turn on'} {code}",
                                  callback_data=f"adminpromo:toggle:{code}"),
             InlineKeyboardButton(f"🗑 {code}", callback_data=f"adminpromo:del:{code}"),
         ])
-    lines += ["", "Create: `/addpromo CODE 10`  (code + % off)"]
+    lines += ["", "Create: `/addpromo CODE 10 20`  (Premium% VIP%)"]
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 @Client.on_message(filters.command("promocodes") & filters.user(ADMINS), group=-10)
@@ -901,13 +903,17 @@ async def promocodes_admin(client: Client, message: Message):
 @Client.on_message(filters.command("addpromo") & filters.user(ADMINS), group=-10)
 async def addpromo_admin(client: Client, message: Message):
     args = message.text.split()
-    if len(args) != 3 or not args[2].isdigit() or not (1 <= int(args[2]) <= 90):
-        await message.reply("Usage: `/addpromo CHRISTMAS10 10`\n(code + discount % 1-90)")
+    if len(args) not in (3, 4) or not args[2].isdigit() or (len(args) == 4 and not args[3].isdigit()):
+        await message.reply("Usage: `/addpromo CHRISTMAS10 10 20`\n(code + Premium% + VIP%; one % = both)")
     else:
         code = args[1].upper()
-        set_promocode(code, int(args[2]), active=True)
-        await message.reply(f"✅ Promo code `{code}` active — {args[2]}% off Premium/VIP.\n"
-                            f"Users: /promocode then enter `{code}`")
+        premium_pct = int(args[2])
+        vip_pct = int(args[3]) if len(args) == 4 else premium_pct
+        if set_promocode(code, premium_pct, active=True, vip_percent=vip_pct) is None:
+            await message.reply("❌ Discount must be 0-90% and not both 0.")
+        else:
+            await message.reply(f"✅ Promo code `{code}` active — Premium {premium_pct}% off · VIP {vip_pct}% off.\n"
+                                f"Users: /promocode then enter `{code}`")
     message.stop_propagation()
 
 @Client.on_callback_query(filters.regex(r"^adminpromo:") & filters.user(ADMINS))
